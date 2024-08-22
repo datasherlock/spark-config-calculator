@@ -167,7 +167,7 @@ def revised_recommendations(num_workers, capacity_scheduler, reserve_core, cores
 
                 # display_utilisation_scorecard(total_yarn_memory_mb, revised_memory_utilised, revised_cores_utilised,
                 #                              total_physical_cores)
-                return storage_memory, execution_memory, user_memory, revised_memory_utilised, revised_cores_utilised, total_physical_cores, df_revised
+                return storage_memory, execution_memory, user_memory, revised_memory_utilised, revised_cores_utilised, total_physical_cores, df_revised, revised_spark_executor_memory, revised_num_executors
             else:
                 st.warning("No executors can be allocated with the current configurations. Please tune the parameters")
 
@@ -517,3 +517,58 @@ def render_memory_breakdown_visual(total_yarn_memory_mb):
 
     ctr_yarn_memory_mb.write(f"yarn.nodemanager.resource.memory-mb = {total_yarn_memory_mb}m")
     ctr_spark_executor_memory.write(f"{total_yarn_memory_mb}m")
+
+
+
+def calculate_executor_size():
+    st.subheader("Spark Executor Memory Calculator")
+
+    # Inputs from the user
+    data_size = st.number_input("Enter total input data size (in GB):", min_value=0.1, value=100.0)
+    num_executors = st.number_input("Enter the number of executors:", min_value=1, value=50)
+    cores_per_executor = st.number_input("Enter the number of cores per executor:", min_value=1, value=4)
+    data_expansion_factor = st.slider("Estimated data expansion factor (due to joins, shuffles, etc.):", min_value=1.0,
+                                      max_value=5.0, value=3.0)
+    overhead_percentage = st.slider("Memory overhead percentage:", min_value=0, max_value=50, value=10)
+    target_partition_size_mb = st.slider("Target partition size (in MB):", min_value=64, max_value=512, value=256)
+
+    # Calculation based on assumptions
+    total_data_processed = data_size * data_expansion_factor  # Total data after expansion
+    target_partition_size_gb = target_partition_size_mb / 1024  # Convert MB to GB
+    num_partitions = total_data_processed / target_partition_size_gb  # Calculate number of partitions
+
+    memory_per_executor_gb = total_data_processed / num_executors  # Initial memory per executor
+    memory_with_overhead_gb = memory_per_executor_gb * (1 + overhead_percentage / 100)  # Add overhead
+
+    # Display results
+    st.header("Calculation Results")
+    st.write(f"Total data processed after expansion: {total_data_processed:.2f} GB")
+    st.write(f"Estimated number of partitions: {num_partitions:.0f}")
+    st.write(f"Initial memory per executor (before overhead): {memory_per_executor_gb:.2f} GB")
+    st.write(f"Memory per executor with overhead: {memory_with_overhead_gb:.2f} GB")
+
+    st.header("Detailed Explanation")
+    st.write("""
+    The calculation of Spark executor memory is based on the following assumptions and inputs provided:
+
+    1. **Data Size**: The size of the input data is directly proportional to the memory required. Larger data requires more memory.
+
+    2. **Data Expansion Factor**: Operations like joins, shuffles, and aggregations can increase the size of data being processed, hence the expansion factor is applied. This accounts for intermediate data that must also be stored in memory.
+
+    3. **Target Partition Size**: This determines how data is divided across partitions. Smaller partitions increase parallelism but can lead to more overhead. A balance is typically chosen based on the job's needs.
+
+    4. **Number of Executors**: The data is distributed across executors. The memory requirement per executor is calculated based on how much data each executor will process.
+
+    5. **Overhead**: A percentage of the memory is added as overhead to account for JVM and other Spark-related overheads like shuffling and data serialization.
+
+    **Key Assumptions:**
+    - Each partition should fit comfortably into the memory of an executor.
+    - The number of partitions should be at least 2-4 times the number of executor cores for optimal parallelism.
+    - Overhead is typically around 10% of the calculated memory.
+
+    **Recommendations:**
+    - Adjust the target partition size or data expansion factor based on the specific nature of your job.
+    - Monitor your Spark job's performance and adjust memory allocation if you encounter issues like out-of-memory errors or excessive garbage collection.
+    """)
+
+
