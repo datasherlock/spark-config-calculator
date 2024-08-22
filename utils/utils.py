@@ -95,7 +95,7 @@ def set_page_header_format():
             <a href="https://buymeacoffee.com/datasherlock">Buy me a coffee</a>
         </div>
     """
-
+    st.markdown("""<p \>""", unsafe_allow_html=True)
     st.markdown("<h1 style='text-align: center; '>Spark Configuration Calculator</h1>", unsafe_allow_html=True)
     st.markdown(navbar, unsafe_allow_html=True)
 
