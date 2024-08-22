@@ -1,23 +1,79 @@
-# Spark Configuration Tool
+# Spark Configuration Calculator
 
-https://spark-config-calculator.streamlit.app/
+🕵️ This app helps you calculate optimal Spark configurations for your cluster. 
 
-## Overview
+## Description
 
-The Spark Configuration Tool is a Streamlit-based application designed to assist users in optimizing Apache Spark configurations. It allows users to input various parameters related to cluster, node, and executor configurations, providing recommended Spark configurations based on those inputs.
+This Streamlit app provides a user-friendly interface to calculate Spark configurations based on your cluster's hardware and desired settings. It simplifies the process of determining appropriate values for executor memory, cores, and other crucial parameters, helping you optimize Spark performance and resource utilization.
 
 ## Features
 
-- **Cluster Configuration:** Configure the number of workers and choose between Dominant Resource Calculator and Default Resource Calculator for the Capacity Scheduler.
-  
-- **Node Configuration:** Specify total RAM per node, cores per node, and percent RAM for the OS. It also offers options to reserve a core for the OS daemon and oversubscribe CPU.
+- **Interactive Configuration:** Input your cluster's node specifications, desired executor settings, and other relevant parameters through an intuitive UI.
+- **Automatic Calculation:** The app automatically calculates recommended Spark configurations based on your inputs, ensuring optimal resource allocation and performance.
+- **Memory Breakdown Guidance:** Understand how memory is allocated within Spark executors, including storage, execution, and user memory, with clear explanations.
+- **Utilization Scorecard:** Get a visual representation of your cluster's memory and CPU utilization based on the calculated configurations.
+- **Revised Configuration Tuning:** Fine-tune executor memory and instantly see revised configurations and utilization metrics, allowing for iterative optimization.
+- **Spark Submit Command Generation:**  Obtain the  Spark Submit commands  based on your calculated configurations for easy job submission.
 
-- **Executor Configuration:** Adjust settings such as executor cores, memory overhead, memory fraction, storage fraction, and off-heap memory.
+## Usage
 
-- **Metrics and Breakdowns:** The tool provides metrics on memory and CPU utilization, along with breakdowns of on-heap memory usage.
+1. **Input Cluster Configuration:**
+   - Enter the number of worker nodes in your cluster.
+   - Choose the Capacity Scheduler (Dominant Resource Calculator or Default Resource Calculator).
+   - Optionally provide the cluster name and GCP region for generating Dataproc job submission commands.
 
-- **Revised Configurations:** Generate revised Spark configurations based on user inputs and dynamically adjust memory and core allocations.
+2. **Input Node Configuration:**
+   - Specify the total RAM per node in GB.
+   - Set the number of cores per node.
+   - Determine the percentage of memory to reserve for the OS.
+   - Input the value of `yarn.nodemanager.resource.memory-mb` from your `yarn-site.xml` file.
+   - Specify the `yarn.scheduler.minimum-allocation-mb` value.
+   - Decide whether to reserve a core for the OS daemon.
+   - If using the Dominant Resource Calculator, choose whether to oversubscribe CPU and adjust the YARN CPU vCores accordingly.
 
-## Authored By
-Jerome Rajan
-www.jeromerajan.com
+3. **Input Executor Configuration:**
+   - Set the desired `spark.executor.cores` (cores per executor).
+   - Adjust `spark.executor.memoryOverheadFactor` as a percentage.
+   - Input values for `spark.memory.fraction` and `spark.memory.storageFraction`.
+   - Specify `spark.memory.offHeap.size` in MB.
+   - Select the `spark.submit.deployMode` (client or cluster).
+   - Choose whether to enable dynamic allocation using `spark.dynamicAllocation.enabled`.
+
+4. **Review Recommendations:**
+   - The app displays recommended Spark configurations in a table format, along with explanations for each parameter.
+   - A memory breakdown visualization shows the allocation of storage, execution, and user memory within executors.
+   - The utilization scorecard provides insights into memory and CPU utilization based on the chosen settings.
+
+5. **Fine-tune and Generate Commands:**
+   - Use the "Revised Configurations" tab to adjust executor memory and observe the impact on utilization.
+   - Copy the generated Spark Submit, Dataproc Spark Submit, or Dataproc PySpark Submit commands for easy job submission.
+
+## Installation
+
+```bash
+pip install -r requirements.txt
+streamlit run main.py
+```
+
+## Contributing
+
+Contributions are welcome! Feel free to open issues or submit pull requests.
+
+## License
+
+This project is licensed under the MIT License.
+
+## Acknowledgements
+
+- [Streamlit](https://streamlit.io/)
+- [Spark](https://spark.apache.org/)
+
+## Connect with me
+
+- [About](https://www.jeromerajan.com)
+- [LinkedIn](https://linkedin.com/in/jeromerajan)
+- [Medium](https://medium.com/@datasherlock)
+- [Github](https://github.com/datasherlock)
+- [Buy me a coffee](https://buymeacoffee.com/datasherlock)
+
+This README was generated by another mini-project of mine - [HELPME-README](https://github.com/datasherlock/helpme-readme)
