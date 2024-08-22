@@ -353,7 +353,7 @@ def node_config(node, num_workers, capacity_scheduler):
         cores_per_node = st.number_input("Cores per node", 1, 100, value=4)
         os_memory_percentage = st.number_input("Percentage of memory to leave for the OS", value=20, help="""Default 
         is 20%. Dataproc sets this value to 80-90% of the total memory depending on the machine type""")
-        yarn_memory_mb = math.floor(st.number_input("yarn.nodemananger.resource.memory-mb", value=total_ram_per_node*1024 - total_ram_per_node*1024*os_memory_percentage, help="""
+        yarn_memory_mb = math.floor(st.number_input("yarn.nodemananger.resource.memory-mb", value=total_ram_per_node*1024 - total_ram_per_node*1024*os_memory_percentage/100, help="""
                                         - Provide the value of yarn.nodemananger.resource.memory-mb property in the `yarn-site.xml` file
                                         - Dataproc sets this value to 80-90% of the total memory depending on the machine type
                                          """))
