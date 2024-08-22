@@ -19,26 +19,28 @@ def convert_to_megabytes(size_str):
     numeric_value = float(size_str[:-1]) * multiplier / 1024 / 1024
     return numeric_value
 
-def solve_equation(yarn_memory_mb, spark_executor_memory_overhead_percent, spark_offheap_memory, num_executors_per_node, yarn_scheduler_minimum_allocation_mb):
+
+def solve_equation(yarn_memory_mb, spark_executor_memory_overhead_percent, spark_offheap_memory, num_executors_per_node,
+                   yarn_scheduler_minimum_allocation_mb):
     initial_guess = 0
 
-    try:        
+    try:
         #old_spark_onheap_memory = int(fsolve(lambda z: z + max(384, p * z) - (x / y - m), initial_guess)[0])
         #print(f"old_spark_onheap_memory = {old_spark_onheap_memory}")
 
-        memory_per_container_mb = yarn_memory_mb / num_executors_per_node # x / y
-        
+        memory_per_container_mb = yarn_memory_mb / num_executors_per_node  # x / y
+
         equation = lambda z: z - math.floor(
-                                                (memory_per_container_mb - 
-                                                spark_offheap_memory - 
-                                                max(384,spark_executor_memory_overhead_percent * z)) / 
-                                                yarn_scheduler_minimum_allocation_mb
-                                                ) * yarn_scheduler_minimum_allocation_mb
+            (memory_per_container_mb -
+             spark_offheap_memory -
+             max(384, spark_executor_memory_overhead_percent * z)) /
+            yarn_scheduler_minimum_allocation_mb
+        ) * yarn_scheduler_minimum_allocation_mb
 
         spark_onheap_memory = fsolve(equation, initial_guess)[0]
 
-        
-          
+
+
     except ZeroDivisionError:
         st.error("Number of executors per node cannot be zero")
         exit(-1)
@@ -47,10 +49,10 @@ def solve_equation(yarn_memory_mb, spark_executor_memory_overhead_percent, spark
 
 def set_page_header_format():
     st.set_page_config(
-    page_title="Spark Configuration Calculator",
-    page_icon="🕵️",
-    layout="wide",
-    initial_sidebar_state="expanded"
+        page_title="Spark Configuration Calculator",
+        page_icon="🕵️",
+        layout="wide",
+        initial_sidebar_state="expanded"
     )
 
     st.markdown(
@@ -91,87 +93,99 @@ def set_page_header_format():
             <a href="https://buymeacoffee.com/datasherlock">Buy me a coffee</a>
         </div>
     """
-    
+
     st.markdown("<h1 style='text-align: center; '>Spark Configuration Calculator</h1>", unsafe_allow_html=True)
     st.markdown(navbar, unsafe_allow_html=True)
 
-    
     # columns = st.columns(8)
 
     # with columns[2]:
     #     st.write("""<div style="width:100%;text-align:center;"><a href="https://www.jeromerajan.com" style="float:center"><img src="https://cdn0.iconfinder.com/data/icons/england-13/504/sherlock-holmes-detective-inspector-man-512.png" width="22px"></img></a></div>""", unsafe_allow_html=True)
 
-    
     # with columns[3]:
     #     st.write("""<div style="width:100%;text-align:center;"><a href="https://linkedin.com/in/jeromerajan" style="float:center"><img src="https://cdn2.iconfinder.com/data/icons/social-media-applications/64/social_media_applications_14-linkedin-512.png" width="22px"></img></a></div>""", unsafe_allow_html=True)
-        
+
     # with columns[4]:
     #     st.write("""<div style="width:100%;text-align:center;"><a href="https://medium.com/@datasherlock" style="float:center"><img src="https://cdn2.iconfinder.com/data/icons/social-icons-33/128/Medium-512.png" width="22px"></img></a></div>""", unsafe_allow_html=True)
-        
+
     # with columns[5]:
     #     st.write("""<div style="width:100%;text-align:center;"><a href="https://github.com/datasherlock" style="float:center"><img src="https://cdn3.iconfinder.com/data/icons/social-media-2169/24/social_media_social_media_logo_github_2-512.png" width="22px"></img></a></div>""", unsafe_allow_html=True)
-    
+
     st.markdown("""---""")
     #_, feedback, _ = st.columns(3)
     #feedback.markdown("""Share your feedback at [Github Repo Issues](https://github.com/datasherlock/spark-config-calculator/issues)""")
 
+
 def revised_recommendations(num_workers, capacity_scheduler, reserve_core, cores_per_node, \
                             yarn_memory_mb, total_yarn_memory_mb, spark_executor_cores, \
-                                spark_executor_memory_overhead_percent, spark_memory_fraction, \
-                                    spark_memory_storage_fraction, spark_offheap_memory, spark_submit_deploy_mode, \
-                                        spark_onheap_memory, revised, total_physical_cores, spark_dynamicallocation_enabled, \
-                                            cluster_name, region, yarn_scheduler_minimum_allocation_mb):
+                            spark_executor_memory_overhead_percent, spark_memory_fraction, \
+                            spark_memory_storage_fraction, spark_offheap_memory, spark_submit_deploy_mode, \
+                            spark_onheap_memory, revised, total_physical_cores, spark_dynamicallocation_enabled, \
+                            cluster_name, region, yarn_scheduler_minimum_allocation_mb):
     with revised:
         if capacity_scheduler == "Default Resource Calculator":
-            revised_spark_executor_memory = convert_to_megabytes(st.text_input("Revised spark.executor.memory", value=str(spark_onheap_memory) + 'm'))
+            revised_spark_executor_memory = convert_to_megabytes(
+                st.text_input("Revised spark.executor.memory", value=str(spark_onheap_memory) + 'm'))
             #print(f"revised_spark_executor_memory = {revised_spark_executor_memory}")
-            revised_total_container_size_mb = math.ceil((spark_offheap_memory + max(384, spark_executor_memory_overhead_percent*revised_spark_executor_memory) + 
-                                                                revised_spark_executor_memory) / yarn_scheduler_minimum_allocation_mb)*yarn_scheduler_minimum_allocation_mb
+            revised_total_container_size_mb = math.ceil((spark_offheap_memory + max(384,
+                                                                                    spark_executor_memory_overhead_percent * revised_spark_executor_memory) +
+                                                         revised_spark_executor_memory) / yarn_scheduler_minimum_allocation_mb) * yarn_scheduler_minimum_allocation_mb
             #print(f"revised_total_container_size_mb = {revised_total_container_size_mb}")
             revised_num_executors_per_node_memory = math.floor(yarn_memory_mb / revised_total_container_size_mb)
-            revised_num_executors = max(0,revised_num_executors_per_node_memory*num_workers) if spark_submit_deploy_mode == "client" else max(0,revised_num_executors_per_node_memory*num_workers) - 1
-            
+            revised_num_executors = max(0,
+                                        revised_num_executors_per_node_memory * num_workers) if spark_submit_deploy_mode == "client" else max(
+                0, revised_num_executors_per_node_memory * num_workers) - 1
 
             if revised_num_executors > 0:
-                if math.floor(yarn_memory_mb%revised_total_container_size_mb) > 0:
-                    st.warning(f"{math.floor(yarn_memory_mb%revised_total_container_size_mb)}  MiB will be unused per node resulting in inefficient utilisation")
-    
-                df_revised = create_recommendations_matrix(spark_executor_cores, spark_executor_memory_overhead_percent, \
-                                                        spark_memory_fraction, spark_memory_storage_fraction, \
-                                                            spark_offheap_memory, spark_submit_deploy_mode, \
-                                                                revised_spark_executor_memory, revised_num_executors, spark_dynamicallocation_enabled)
-                
-                job_submission_display_tabs(df_revised, cluster_name, region)
-                
-                st.write(df_revised)
-                
-                revised_memory_utilised = round(revised_total_container_size_mb * \
-                                                    revised_num_executors ,2)
-                revised_cores_utilised = spark_executor_cores * revised_num_executors* num_workers 
-                
-                      
-                storage_memory = round((revised_spark_executor_memory - 300) * spark_memory_storage_fraction * spark_memory_fraction,2)
-                execution_memory = round((revised_spark_executor_memory - 300) * spark_memory_fraction * (1 - spark_memory_storage_fraction),2)
-                user_memory = round(revised_spark_executor_memory - (storage_memory + execution_memory) - 300,2)
-                        
-                total_physical_cores = (cores_per_node - 1)*num_workers if reserve_core == "Yes" else cores_per_node * num_workers
+                if math.floor(yarn_memory_mb % revised_total_container_size_mb) > 0:
+                    st.warning(
+                        f"{math.floor(yarn_memory_mb % revised_total_container_size_mb)}  MiB will be unused per node resulting in inefficient utilisation")
 
-                physical_cores = cores_per_node*num_workers
-                    
-                display_utilisation_scorecard(total_yarn_memory_mb, revised_memory_utilised, revised_cores_utilised, total_physical_cores)
-                return storage_memory,execution_memory,user_memory,revised_memory_utilised,revised_cores_utilised,total_physical_cores    
+                df_revised = create_recommendations_matrix(spark_executor_cores, spark_executor_memory_overhead_percent, \
+                                                           spark_memory_fraction, spark_memory_storage_fraction, \
+                                                           spark_offheap_memory, spark_submit_deploy_mode, \
+                                                           revised_spark_executor_memory, revised_num_executors,
+                                                           spark_dynamicallocation_enabled)
+
+                submit_job_revised = st.button("Submit Spark Job", key="revised")
+                if submit_job_revised:
+                    job_submission_display_tabs(df_revised, cluster_name, region)
+
+                st.write(df_revised)
+
+                revised_memory_utilised = round(revised_total_container_size_mb * \
+                                                revised_num_executors, 2)
+                revised_cores_utilised = spark_executor_cores * revised_num_executors * num_workers
+
+                storage_memory = round(
+                    (revised_spark_executor_memory - 300) * spark_memory_storage_fraction * spark_memory_fraction, 2)
+                execution_memory = round(
+                    (revised_spark_executor_memory - 300) * spark_memory_fraction * (1 - spark_memory_storage_fraction),
+                    2)
+                user_memory = round(revised_spark_executor_memory - (storage_memory + execution_memory) - 300, 2)
+
+                total_physical_cores = (
+                                                   cores_per_node - 1) * num_workers if reserve_core == "Yes" else cores_per_node * num_workers
+
+                physical_cores = cores_per_node * num_workers
+
+                display_utilisation_scorecard(total_yarn_memory_mb, revised_memory_utilised, revised_cores_utilised,
+                                              total_physical_cores)
+                return storage_memory, execution_memory, user_memory, revised_memory_utilised, revised_cores_utilised, total_physical_cores
             else:
                 st.warning("No executors can be allocated with the current configurations. Please tune the parameters")
-            
-                
+
+
         else:
             st.write("Not applicable for DominantResourceCalculator")
-    
-    
 
+
+@st.dialog("Submission Commands")
 def job_submission_display_tabs(df_revised, cluster_name, region):
-    spark_submit, dp_submit_spark, dp_submit_pyspark = construct_dataproc_submit_command(df_revised, cluster_name, region)
-    spark_submit_tab, dp_submit_spark_tab, dp_submit_pyspark_tab = st.tabs(["Spark Submit Command", "Dataproc Submit Command", "Dataproc Pyspark Submit Command"])
+    spark_submit, dp_submit_spark, dp_submit_pyspark = construct_dataproc_submit_command(df_revised, cluster_name,
+                                                                                         region)
+    spark_submit_tab, dp_submit_spark_tab, dp_submit_pyspark_tab = st.tabs(
+        ["Spark Submit Command", "Dataproc Submit Command", "Dataproc Pyspark Submit Command"])
     with spark_submit_tab:
         st.code(spark_submit, language="bash")
     with dp_submit_spark_tab:
@@ -179,105 +193,118 @@ def job_submission_display_tabs(df_revised, cluster_name, region):
     with dp_submit_pyspark_tab:
         st.code(dp_submit_pyspark, language="bash")
 
-def generate_spark_submit_command(spark_executor_cores, spark_executor_memory_overhead_percent, spark_memory_fraction, spark_memory_storage_fraction, spark_offheap_memory, spark_submit_deploy_mode, spark_executor_memory, num_executors):
+    close = st.button("Close", key="close")
+    if close:
+        st.rerun()
 
+
+def generate_spark_submit_command(spark_executor_cores, spark_executor_memory_overhead_percent, spark_memory_fraction,
+                                  spark_memory_storage_fraction, spark_offheap_memory, spark_submit_deploy_mode,
+                                  spark_executor_memory, num_executors):
     command = f"spark-submit --class {spark_submit_deploy_mode} --master yarn --deploy-mode {spark_submit_deploy_mode} \
         --executor-memory {int(spark_executor_memory)}m --executor-cores {spark_executor_cores} --num-executors {num_executors} \
             --conf spark.memory.fraction={spark_memory_fraction} --conf spark.memory.storageFraction={spark_memory_storage_fraction} \
                 --conf spark.memory.offHeap.size={spark_offheap_memory} --conf spark.executor.memoryOverheadFactor={spark_executor_memory_overhead_percent} \
                     --conf spark.dynamicAllocation.initialExecutors={num_executors} --conf spark.dynamicAllocation.enabled=true"
-    
+
     return command
 
 
-
-
-def create_recommendations_matrix(spark_executor_cores, spark_executor_memory_overhead_percent, spark_memory_fraction, spark_memory_storage_fraction, spark_offheap_memory, spark_submit_deploy_mode, spark_executor_memory, num_executors, spark_dynamicallocation_enabled):
-    
+def create_recommendations_matrix(spark_executor_cores, spark_executor_memory_overhead_percent, spark_memory_fraction,
+                                  spark_memory_storage_fraction, spark_offheap_memory, spark_submit_deploy_mode,
+                                  spark_executor_memory, num_executors, spark_dynamicallocation_enabled):
     if spark_dynamicallocation_enabled == "true":
-        executor_string = [f"spark.dynamicAllocation.initialExecutors={num_executors}","spark.dynamicAllocation.enabled=true"]
+        executor_string = [f"spark.dynamicAllocation.initialExecutors={num_executors}",
+                           "spark.dynamicAllocation.enabled=true"]
         executor_explanation = [f"Initial number of executors to run if dynamic allocation is enabled.", \
-                    f"Whether to use dynamic resource allocation, which scales the number of executors registered with this application up and down based on the workload."]
+                                f"Whether to use dynamic resource allocation, which scales the number of executors registered with this application up and down based on the workload."]
     else:
         executor_string = [f"spark.executor.instances={num_executors}"]
         executor_explanation = [f"The number of executors to launch for this application."]
 
-    
     return pd.DataFrame({
-                        'Recommended Spark Configurations': [
-                    f"spark.executor.memory={int(spark_executor_memory)}m",
-                    f"spark.executor.cores={spark_executor_cores}",
-                    f"spark.memory.fraction={spark_memory_fraction}",
-                    f"spark.memory.storageFraction={spark_memory_storage_fraction}",
-                    f"spark.memory.offHeap.size={spark_offheap_memory}",
-                    f"spark.executor.memoryOverheadFactor={spark_executor_memory_overhead_percent}",
-                    f"spark.submit.deployMode={spark_submit_deploy_mode}",
-                    f"spark.sql.adaptive.enabled=true",
-                    f"spark.serializer=org.apache.spark.serializer.KryoSerializer",
-                    f"spark.driver.memory={int(spark_executor_memory)}m",
-                    f"spark.driver.cores={spark_executor_cores}"
-                    ] + executor_string, 'Explanation' : [
-                    f"Amount of memory to use per executor process",
-                    "The number of cores to use on each executor in Yarn.  \n  In standalone mode, this will equal all the cores in a node",
-                    f"Fraction of (heap space - 300MB) used for execution and storage. The lower this is, the more frequently spills and cached data eviction occur. The purpose of this config is to set aside memory for internal metadata, user data structures, and imprecise size estimation in the case of sparse, unusually large records.",
-                    f"Amount of storage memory immune to eviction, expressed as a fraction of the size of the region set aside by spark.memory.fraction. The higher this is, the less working memory may be available to execution and tasks may spill to disk more often",
-                    f"The absolute amount of memory which can be used for off-heap allocation, in bytes unless otherwise specified. This setting has no impact on heap memory usage, so if your executors' total memory consumption must fit within some hard limit then be sure to shrink your JVM heap size accordingly. ",
-                    f"Fraction of executor memory to be allocated as additional non-heap memory per executor process. This is memory that accounts for things like VM overheads, interned strings, other native overheads, etc. This tends to grow with the container size.",
-                    f"Whether to run in client or cluster mode. Cluster mode will run the AM in a Yarn container while client mode will run the AM in the master node",
-                    f"Adaptive Query Execution (AQE) is an optimization technique in Spark SQL that makes use of the runtime statistics to choose the most efficient query execution plan, which is enabled by default since Apache Spark 3.2.0",
-                    f"This setting configures the serializer used for not only shuffling data between worker nodes but also when serializing RDDs to disk. This is recommended over the Java serializer",
-                    f"Amount of memory to use for the driver process",
-                    f"The number of cores to use on the driver process"
-                    ] + executor_explanation
-                    })
+        'Recommended Spark Configurations': [
+                                                f"spark.executor.memory={int(spark_executor_memory)}m",
+                                                f"spark.executor.cores={spark_executor_cores}",
+                                                f"spark.memory.fraction={spark_memory_fraction}",
+                                                f"spark.memory.storageFraction={spark_memory_storage_fraction}",
+                                                f"spark.memory.offHeap.size={spark_offheap_memory}",
+                                                f"spark.executor.memoryOverheadFactor={spark_executor_memory_overhead_percent}",
+                                                f"spark.submit.deployMode={spark_submit_deploy_mode}",
+                                                f"spark.sql.adaptive.enabled=true",
+                                                f"spark.serializer=org.apache.spark.serializer.KryoSerializer",
+                                                f"spark.driver.memory={int(spark_executor_memory)}m",
+                                                f"spark.driver.cores={spark_executor_cores}"
+                                            ] + executor_string, 'Explanation': [
+                                                                                    f"Amount of memory to use per executor process",
+                                                                                    "The number of cores to use on each executor in Yarn.  \n  In standalone mode, this will equal all the cores in a node",
+                                                                                    f"Fraction of (heap space - 300MB) used for execution and storage. The lower this is, the more frequently spills and cached data eviction occur. The purpose of this config is to set aside memory for internal metadata, user data structures, and imprecise size estimation in the case of sparse, unusually large records.",
+                                                                                    f"Amount of storage memory immune to eviction, expressed as a fraction of the size of the region set aside by spark.memory.fraction. The higher this is, the less working memory may be available to execution and tasks may spill to disk more often",
+                                                                                    f"The absolute amount of memory which can be used for off-heap allocation, in bytes unless otherwise specified. This setting has no impact on heap memory usage, so if your executors' total memory consumption must fit within some hard limit then be sure to shrink your JVM heap size accordingly. ",
+                                                                                    f"Fraction of executor memory to be allocated as additional non-heap memory per executor process. This is memory that accounts for things like VM overheads, interned strings, other native overheads, etc. This tends to grow with the container size.",
+                                                                                    f"Whether to run in client or cluster mode. Cluster mode will run the AM in a Yarn container while client mode will run the AM in the master node",
+                                                                                    f"Adaptive Query Execution (AQE) is an optimization technique in Spark SQL that makes use of the runtime statistics to choose the most efficient query execution plan, which is enabled by default since Apache Spark 3.2.0",
+                                                                                    f"This setting configures the serializer used for not only shuffling data between worker nodes but also when serializing RDDs to disk. This is recommended over the Java serializer",
+                                                                                    f"Amount of memory to use for the driver process",
+                                                                                    f"The number of cores to use on the driver process"
+                                                                                ] + executor_explanation
+    })
 
-def memory_breakdown_guidance(total_yarn_memory_mb, memory_breakdown, storage_memory, execution_memory, user_memory, total_memory_utilised, total_cores_utilised, total_physical_cores):
+
+def memory_breakdown_guidance(total_yarn_memory_mb, memory_breakdown, storage_memory, execution_memory, user_memory,
+                              total_memory_utilised, total_cores_utilised, total_physical_cores):
     with memory_breakdown:
         st.write(pd.DataFrame({
-                'Memory Type' : [
-                    f"""Storage Memory (in MiB) = {storage_memory}""",
-                    f"""Execution Memory (in MiB) = {execution_memory}""",
-                    f"User memory (in MiB) = {user_memory}",
-                    f"Reserved Memory (in MiB) = 300"
-                ], 
-                'Explanation': [
-                    "Used for caching, broadcast variables, etc. Supports spilling to disk",
-                    """Used for intermediate data during shuffles, joins, etc. 
+            'Memory Type': [
+                f"""Storage Memory (in MiB) = {storage_memory}""",
+                f"""Execution Memory (in MiB) = {execution_memory}""",
+                f"User memory (in MiB) = {user_memory}",
+                f"Reserved Memory (in MiB) = 300"
+            ],
+            'Explanation': [
+                "Used for caching, broadcast variables, etc. Supports spilling to disk",
+                """Used for intermediate data during shuffles, joins, etc. 
                     Disk spill supported. 
                     Can borrow space from Storage memory. May possibly end up with smaller storage space than initial calculations""",
-                    "Used to store data structures. Potential cause for OOMs",
-                    "Set aside a fixed amount of memory for non-storage, non-execution purposes"
-                ]
-            }))
+                "Used to store data structures. Potential cause for OOMs",
+                "Set aside a fixed amount of memory for non-storage, non-execution purposes"
+            ]
+        }))
+
+        display_utilisation_scorecard(total_yarn_memory_mb, total_memory_utilised, total_cores_utilised,
+                                      total_physical_cores)
 
 
-        display_utilisation_scorecard(total_yarn_memory_mb, total_memory_utilised, total_cores_utilised, total_physical_cores)
-
-
-        
-
-def display_utilisation_scorecard(total_yarn_memory_mb, total_memory_utilised, total_cores_utilised, total_physical_cores):
+def display_utilisation_scorecard(total_yarn_memory_mb, total_memory_utilised, total_cores_utilised,
+                                  total_physical_cores):
     utilisation_container = st.container(border=True)
-    title , memory, cpu = utilisation_container.columns(3)
-    title.markdown("<h5 style='text-align: center; vertical-align: middle;'>Utilisation Scorecard</h5>", unsafe_allow_html=True)
-    memory.metric("Memory Utilisation", f"{total_memory_utilised}m" , f"{round((total_memory_utilised - total_yarn_memory_mb)/total_yarn_memory_mb*100,2)}%", help="This is the total memory utilised by the containers scheduled by Yarn for the application. This includes offhead and overhead memory" )
-    cpu.metric("CPU Utilisation", f"{total_cores_utilised} vcores" , f"{round((total_cores_utilised - total_physical_cores)/total_physical_cores*100,2)}%" )
+    title, memory, cpu = utilisation_container.columns(3)
+    title.markdown("<h5 style='text-align: center; vertical-align: middle;'>Utilisation Scorecard</h5>",
+                   unsafe_allow_html=True)
+    memory.metric("Memory Utilisation", f"{total_memory_utilised}m",
+                  f"{round((total_memory_utilised - total_yarn_memory_mb) / total_yarn_memory_mb * 100, 2)}%",
+                  help="This is the total memory utilised by the containers scheduled by Yarn for the application. This includes offhead and overhead memory")
+    cpu.metric("CPU Utilisation", f"{total_cores_utilised} vcores",
+               f"{round((total_cores_utilised - total_physical_cores) / total_physical_cores * 100, 2)}%")
 
 
-def recommendations(num_workers, cores_per_node, reserve_core, total_yarn_memory_mb, spark_executor_cores, 
-                    spark_executor_memory_overhead_percent, spark_memory_fraction, spark_memory_storage_fraction, 
-                    spark_offheap_memory, spark_submit_deploy_mode, num_executors_per_node, spark_onheap_memory, 
-                    spark_num_executors, results, spark_dynamicallocation_enabled, cluster_name, region, yarn_scheduler_minimum_allocation_mb):
-
+def recommendations(num_workers, cores_per_node, reserve_core, total_yarn_memory_mb, spark_executor_cores,
+                    spark_executor_memory_overhead_percent, spark_memory_fraction, spark_memory_storage_fraction,
+                    spark_offheap_memory, spark_submit_deploy_mode, num_executors_per_node, spark_onheap_memory,
+                    spark_num_executors, results, spark_dynamicallocation_enabled, cluster_name, region,
+                    yarn_scheduler_minimum_allocation_mb):
     with results:
         if spark_num_executors > 0:
 
             df = create_recommendations_matrix(spark_executor_cores, spark_executor_memory_overhead_percent,
                                                spark_memory_fraction, spark_memory_storage_fraction,
                                                spark_offheap_memory, spark_submit_deploy_mode,
-                                               spark_onheap_memory, spark_num_executors, spark_dynamicallocation_enabled)
+                                               spark_onheap_memory, spark_num_executors,
+                                               spark_dynamicallocation_enabled)
 
-            job_submission_display_tabs(df, cluster_name, region)
+            submit_job = st.button("Submit Spark Job", key="default")
+            if submit_job:
+                job_submission_display_tabs(df, cluster_name, region)
             st.write(df)
         else:
             st.warning(
@@ -290,40 +317,46 @@ def recommendations(num_workers, cores_per_node, reserve_core, total_yarn_memory
         user_memory = round(spark_onheap_memory -
                             (storage_memory + execution_memory) - 300, 2)
 
-        total_container_size_mb = math.ceil((spark_offheap_memory + max(384, spark_executor_memory_overhead_percent*spark_onheap_memory) + 
-                                                                spark_onheap_memory) / yarn_scheduler_minimum_allocation_mb)*yarn_scheduler_minimum_allocation_mb
+        total_container_size_mb = math.ceil(
+            (spark_offheap_memory + max(384, spark_executor_memory_overhead_percent * spark_onheap_memory) +
+             spark_onheap_memory) / yarn_scheduler_minimum_allocation_mb) * yarn_scheduler_minimum_allocation_mb
 
-        
         total_memory_utilised = round(total_container_size_mb * num_executors_per_node * num_workers, 2)
         total_cores_utilised = spark_executor_cores * \
-            num_executors_per_node * num_workers
+                               num_executors_per_node * num_workers
         total_physical_cores = (
-            cores_per_node - 1)*num_workers if reserve_core == "Yes" else cores_per_node * num_workers
+                                       cores_per_node - 1) * num_workers if reserve_core == "Yes" else cores_per_node * num_workers
 
         display_utilisation_scorecard(
             total_yarn_memory_mb, total_memory_utilised, total_cores_utilised, total_physical_cores)
     return storage_memory, execution_memory, user_memory, total_memory_utilised, total_cores_utilised, total_physical_cores
 
 
-
-def spark_executor_config(executor, num_workers, capacity_scheduler, yarn_cpu_vcores, yarn_memory_mb, yarn_scheduler_minimum_allocation_mb):
+def spark_executor_config(executor, num_workers, capacity_scheduler, yarn_cpu_vcores, yarn_memory_mb,
+                          yarn_scheduler_minimum_allocation_mb):
     with executor:
         spark_executor_cores = st.number_input("spark.executor.cores (cores per executor)", 1, yarn_cpu_vcores, \
-                                                   help=""" 
+                                               help=""" 
                                                    - This is the number of parallel tasks in each executor (Recommended to keep under 5 for Yarn)  
                                                    - This defaults to 1 when using YARN and defaults to all available cores in a node when using standalone
                                                    """, value=min(yarn_cpu_vcores, 5))
-        
-        if yarn_cpu_vcores%spark_executor_cores != 0:
-            if capacity_scheduler == 'Dominant Resource Calculator':
-                st.warning(f"Setting `spark.executor.cores` to {spark_executor_cores} will leave {yarn_cpu_vcores%spark_executor_cores} core/s per node unused & result in under-utilisation of CPU") 
-        
-        spark_executor_memory_overhead_percent = (st.number_input("spark.executor.memoryOverheadFactor %", 0, 100, value = 6, help="""6%-10% ideally. Allocate more as executor size increases. This is done as non-JVM tasks need more non-JVM heap space and such tasks commonly fail with "Memory Overhead Exceeded" errors.""") / 100)
-        spark_memory_fraction = st.number_input("spark.memory.fraction", value=0.6, help="The default is 0.6 in Spark 3.x. Recommended to use the default")
-        spark_memory_storage_fraction = st.number_input("spark.memory.storageFraction", value=0.5, help="The default is 0.5 in Spark 3.x. Recommended to use the default")
-        spark_offheap_memory = st.number_input("spark.memory.offHeap.size (in MB)", value=0, help="The absolute amount of memory which can be used for off-heap allocation") 
 
-        spark_submit_deploy_mode = st.selectbox("spark.submit.deployMode", options = ["client", "cluster"], help= """ \
+        if yarn_cpu_vcores % spark_executor_cores != 0:
+            if capacity_scheduler == 'Dominant Resource Calculator':
+                st.warning(
+                    f"Setting `spark.executor.cores` to {spark_executor_cores} will leave {yarn_cpu_vcores % spark_executor_cores} core/s per node unused & result in under-utilisation of CPU")
+
+        spark_executor_memory_overhead_percent = (
+                    st.number_input("spark.executor.memoryOverheadFactor %", 0, 100, value=6,
+                                    help="""6%-10% ideally. Allocate more as executor size increases. This is done as non-JVM tasks need more non-JVM heap space and such tasks commonly fail with "Memory Overhead Exceeded" errors.""") / 100)
+        spark_memory_fraction = st.number_input("spark.memory.fraction", value=0.6,
+                                                help="The default is 0.6 in Spark 3.x. Recommended to use the default")
+        spark_memory_storage_fraction = st.number_input("spark.memory.storageFraction", value=0.5,
+                                                        help="The default is 0.5 in Spark 3.x. Recommended to use the default")
+        spark_offheap_memory = st.number_input("spark.memory.offHeap.size (in MB)", value=0,
+                                               help="The absolute amount of memory which can be used for off-heap allocation")
+
+        spark_submit_deploy_mode = st.selectbox("spark.submit.deployMode", options=["client", "cluster"], help=""" \
                                                     - The default mode in Dataproc is `client`
                                                     - `client` mode will schedule the driver and AM on the master node
                                                     - Using the `cluster` mode will mean that the AM will be scheduled in one of the worker nodes
@@ -332,32 +365,38 @@ def spark_executor_config(executor, num_workers, capacity_scheduler, yarn_cpu_vc
                                                     - In the `client` mode, the Spark driver runs the job in a YARN container. Spark driver logs are not available to the Dataproc job driver.
                                                     - This is a nice matrix to understand the different implications of this property on logging behavior - https://cloud.google.com/dataproc/docs/guides/dataproc-job-output#spark_driver_logs
                                                     """)
-            
-        spark_dynamicallocation_enabled = st.selectbox("spark.dynamicAllocation.enabled", options = ["true", "false"])
-        
+
+        spark_dynamicallocation_enabled = st.selectbox("spark.dynamicAllocation.enabled", options=["true", "false"])
+
         num_executors_per_node_cores = yarn_cpu_vcores / spark_executor_cores
         num_executors_per_node = math.floor(num_executors_per_node_cores)
-            
-        
-        spark_onheap_memory = solve_equation(yarn_memory_mb, spark_executor_memory_overhead_percent, spark_offheap_memory, num_executors_per_node, yarn_scheduler_minimum_allocation_mb)
-        #print(f"spark_onheap_memory: {spark_onheap_memory}")
-        spark_num_executors = max(0,num_executors_per_node*num_workers) if spark_submit_deploy_mode == "client" else max(0,num_executors_per_node*num_workers) - 1
-        
 
-    return spark_executor_cores,spark_executor_memory_overhead_percent,spark_memory_fraction,spark_memory_storage_fraction,spark_offheap_memory,spark_submit_deploy_mode,num_executors_per_node,spark_onheap_memory,spark_num_executors, spark_dynamicallocation_enabled
+        spark_onheap_memory = solve_equation(yarn_memory_mb, spark_executor_memory_overhead_percent,
+                                             spark_offheap_memory, num_executors_per_node,
+                                             yarn_scheduler_minimum_allocation_mb)
+        #print(f"spark_onheap_memory: {spark_onheap_memory}")
+        spark_num_executors = max(0,
+                                  num_executors_per_node * num_workers) if spark_submit_deploy_mode == "client" else max(
+            0, num_executors_per_node * num_workers) - 1
+
+    return spark_executor_cores, spark_executor_memory_overhead_percent, spark_memory_fraction, spark_memory_storage_fraction, spark_offheap_memory, spark_submit_deploy_mode, num_executors_per_node, spark_onheap_memory, spark_num_executors, spark_dynamicallocation_enabled
+
 
 def node_config(node, num_workers, capacity_scheduler):
     with node:
 
-        total_ram_per_node = st.number_input("Total RAM per node in GB", value=16, help="This is the total physical RAM available per node")
+        total_ram_per_node = st.number_input("Total RAM per node in GB", value=16,
+                                             help="This is the total physical RAM available per node")
         cores_per_node = st.number_input("Cores per node", 1, 100, value=4)
         os_memory_percentage = st.number_input("Percentage of memory to leave for the OS", value=20, help="""Default 
         is 20%. Dataproc sets this value to 80-90% of the total memory depending on the machine type""")
-        yarn_memory_mb = math.floor(st.number_input("yarn.nodemananger.resource.memory-mb", value=total_ram_per_node*1024 - total_ram_per_node*1024*os_memory_percentage/100, help="""
+        yarn_memory_mb = math.floor(st.number_input("yarn.nodemananger.resource.memory-mb",
+                                                    value=total_ram_per_node * 1024 - total_ram_per_node * 1024 * os_memory_percentage / 100,
+                                                    help="""
                                         - Provide the value of yarn.nodemananger.resource.memory-mb property in the `yarn-site.xml` file
                                         - Dataproc sets this value to 80-90% of the total memory depending on the machine type
                                          """))
-            
+
         yarn_scheduler_minimum_allocation_mb = st.number_input("yarn.scheduler.minimum-allocation-mb", value=1, help="""
                                                             - This controls the minimum memory in MB that the scheduler can allocate
                                                             - This property acts like a step size while creating Yarn containers
@@ -380,23 +419,26 @@ def node_config(node, num_workers, capacity_scheduler):
                                 - Learn more at https://medium.com/better-programming/understanding-cpu-oversubscription-in-dataproc-hadoop-95eb92e4f45d
                                 - Oversubscribe with caution since CPU is a finite resource. 
                                 """)
-                yarn_cpu_vcores = st.number_input(f"YARN CPU vCores", value=cores_per_node, disabled=False,help="1 core should be reserved for OS daemons")
+                yarn_cpu_vcores = st.number_input(f"YARN CPU vCores", value=cores_per_node, disabled=False,
+                                                  help="1 core should be reserved for OS daemons")
             else:
-                yarn_cpu_vcores = st.number_input(f"YARN CPU vCores", value=cores_per_node, disabled=True,help="1 core should be reserved for OS daemons")
+                yarn_cpu_vcores = st.number_input(f"YARN CPU vCores", value=cores_per_node, disabled=True,
+                                                  help="1 core should be reserved for OS daemons")
 
         yarn_cpu_vcores = yarn_cpu_vcores - 1 if reserve_core == "Yes" else yarn_cpu_vcores
         #yarn_memory_gb = (1 - percent_ram_for_os/100) * total_ram_per_node
         #yarn_memory_mb = convert_to_megabytes(f"{yarn_memory_gb}g")
         total_yarn_memory_mb = yarn_memory_mb * num_workers
-    return cores_per_node,yarn_cpu_vcores,reserve_core,yarn_memory_mb,total_yarn_memory_mb, yarn_scheduler_minimum_allocation_mb
+    return cores_per_node, yarn_cpu_vcores, reserve_core, yarn_memory_mb, total_yarn_memory_mb, yarn_scheduler_minimum_allocation_mb
+
 
 def cluster_configs(cluster):
     with cluster:
         container_configs = st.container(border=True)
-        num_workers = container_configs.number_input("Enter number of worker nodes", 2, 100, help = "Managed Spark clusters like Dataproc require at least 2 worker nodes")
+        num_workers = container_configs.number_input("Enter number of worker nodes", 2, 100,
+                                                     help="Managed Spark clusters like Dataproc require at least 2 worker nodes")
         cluster_name = container_configs.text_input("Enter cluster name", value="demo-cluster")
         region = container_configs.text_input("Enter GCP region", value="us-central1")
-
 
         scheduler_help_notes = """
                             - This property is set in the capacity-scheduler.xml file.  
@@ -412,10 +454,12 @@ def cluster_configs(cluster):
                             - Using the `DominantResourceCalculator` means that the capacity scheduler will consider - the available YARN memory & the YARN cpu-vcores while scheduling containers. This is especially recommended  if the workloads are CPU bound. You may observe some under-utilization of memory if the Memory to CPU ratio is high.
                             - Using the `DefaultResourceCalculator` means that the capacity scheduler will consider ONLY the available YARN memory while scheduling containers.  It leaves the responsibility of managing CPU resources to the operating system and the underlying hardware. If the workloads are CPU bound, it is recommended to use the `DominantResourceCalculator`
                             """
-        capacity_scheduler = container_configs.selectbox("Capacity Scheduler", options=["Dominant Resource Calculator", "Default Resource Calculator"], help=scheduler_help_notes)
-        
-                                
-    return num_workers,capacity_scheduler, cluster_name, region
+        capacity_scheduler = container_configs.selectbox("Capacity Scheduler", options=["Dominant Resource Calculator",
+                                                                                        "Default Resource Calculator"],
+                                                         help=scheduler_help_notes)
+
+    return num_workers, capacity_scheduler, cluster_name, region
+
 
 def set_footer():
     diagrams, links = st.tabs(["Handy diagrams", "Reference links"])
@@ -426,7 +470,7 @@ def set_footer():
         st.markdown(""" \
                     - https://spark.apache.org/docs/3.5.0/tuning.html)
                     """)
-        
+
 
 def construct_dataproc_submit_command(df, cluster_name, region):
     """
@@ -450,7 +494,7 @@ def construct_dataproc_submit_command(df, cluster_name, region):
 
     for config in configurations:
         spark_submit_command += f" --conf {config}"
-    
+
     spark_submit_command += f" <app jar path>"
 
     properties = ','.join(configurations)
@@ -461,13 +505,12 @@ def construct_dataproc_submit_command(df, cluster_name, region):
     return spark_submit_command, dataproc_spark_submit_command, dataproc_pyspark_submit_command
 
 
-        
 def render_memory_breakdown_visual(total_yarn_memory_mb):
-        ctr_yarn_memory_mb = st.container(border=True)
-        ctr_spark_executor_memory = ctr_yarn_memory_mb.container(border=True)
-        ctr_shuffle_memory_fraction = st.container(border=True)
-        ctr_spark_memory_fraction = st.container(border=True)
-        ctr_spark_executor_memory_overhead = st.container(border=True)
+    ctr_yarn_memory_mb = st.container(border=True)
+    ctr_spark_executor_memory = ctr_yarn_memory_mb.container(border=True)
+    ctr_shuffle_memory_fraction = st.container(border=True)
+    ctr_spark_memory_fraction = st.container(border=True)
+    ctr_spark_executor_memory_overhead = st.container(border=True)
 
-        ctr_yarn_memory_mb.write(f"yarn.nodemanager.resource.memory-mb = {total_yarn_memory_mb}m")
-        ctr_spark_executor_memory.write(f"{total_yarn_memory_mb}m")
+    ctr_yarn_memory_mb.write(f"yarn.nodemanager.resource.memory-mb = {total_yarn_memory_mb}m")
+    ctr_spark_executor_memory.write(f"{total_yarn_memory_mb}m")
