@@ -183,7 +183,7 @@ def job_submission_display_tabs(df_revised, cluster_name, region):
     spark_submit_tab, dp_submit_spark_tab, dp_submit_pyspark_tab = st.tabs(
         ["Spark Submit Command", "Dataproc Submit Command", "Dataproc Pyspark Submit Command"])
     with spark_submit_tab:
-        st.code(spark_submit, language="bash")
+        st.code(spark_submit, language="python")
     with dp_submit_spark_tab:
         st.code(dp_submit_spark, language="bash")
     with dp_submit_pyspark_tab:
@@ -484,17 +484,26 @@ def construct_dataproc_submit_command(df, cluster_name, region):
     configurations = df["Recommended Spark Configurations"]
 
     # Construct the Spark-submit command
-    spark_submit_command = "./bin/spark-submit --class <main class> --master yarn"
+    spark_submit_command = """./bin/spark-submit --class <main class> \\ \n --master yarn \\\n"""
 
     for config in configurations:
-        spark_submit_command += f" --conf {config}"
+        spark_submit_command += f" --conf {config} \\\n"
 
     spark_submit_command += f" <app jar path>"
 
-    properties = ','.join(configurations)
+    properties = ', \\\n'.join(configurations)
     # Construct the Dataproc job submission command
-    dataproc_spark_submit_command = f"gcloud dataproc jobs submit spark --cluster {cluster_name} --region {region}  --properties {properties} --class <main_class> <jar_path>"
-    dataproc_pyspark_submit_command = f"gcloud dataproc jobs submit pyspark <script_path> --cluster {cluster_name} --region {region}  --properties {properties} -- <args>"
+    dataproc_spark_submit_command = f"""gcloud dataproc jobs submit spark \\
+    --cluster {cluster_name} \\
+    --region {region} \\
+    --properties {properties} \\
+    --class <main_class> <jar_path>"""
+    dataproc_pyspark_submit_command = f"""gcloud dataproc jobs submit pyspark <script_path> \\
+    --cluster {cluster_name} \\
+    --region {region}  \\
+    --properties \\
+    {properties} \\
+    -- <args>"""
 
     return spark_submit_command, dataproc_spark_submit_command, dataproc_pyspark_submit_command
 
