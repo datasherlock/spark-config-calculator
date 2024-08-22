@@ -1,4 +1,6 @@
 import math
+import random
+
 import numpy as np
 import streamlit as st
 import pandas as pd
@@ -147,12 +149,6 @@ def revised_recommendations(num_workers, capacity_scheduler, reserve_core, cores
                                                            revised_spark_executor_memory, revised_num_executors,
                                                            spark_dynamicallocation_enabled)
 
-                submit_job_revised = st.button("Submit Spark Job", key="revised")
-                if submit_job_revised:
-                    job_submission_display_tabs(df_revised, cluster_name, region)
-
-                st.write(df_revised)
-
                 revised_memory_utilised = round(revised_total_container_size_mb * \
                                                 revised_num_executors, 2)
                 revised_cores_utilised = spark_executor_cores * revised_num_executors * num_workers
@@ -165,13 +161,13 @@ def revised_recommendations(num_workers, capacity_scheduler, reserve_core, cores
                 user_memory = round(revised_spark_executor_memory - (storage_memory + execution_memory) - 300, 2)
 
                 total_physical_cores = (
-                                                   cores_per_node - 1) * num_workers if reserve_core == "Yes" else cores_per_node * num_workers
+                                               cores_per_node - 1) * num_workers if reserve_core == "Yes" else cores_per_node * num_workers
 
                 physical_cores = cores_per_node * num_workers
 
-                display_utilisation_scorecard(total_yarn_memory_mb, revised_memory_utilised, revised_cores_utilised,
-                                              total_physical_cores)
-                return storage_memory, execution_memory, user_memory, revised_memory_utilised, revised_cores_utilised, total_physical_cores
+                # display_utilisation_scorecard(total_yarn_memory_mb, revised_memory_utilised, revised_cores_utilised,
+                #                              total_physical_cores)
+                return storage_memory, execution_memory, user_memory, revised_memory_utilised, revised_cores_utilised, total_physical_cores, df_revised
             else:
                 st.warning("No executors can be allocated with the current configurations. Please tune the parameters")
 
@@ -271,21 +267,21 @@ def memory_breakdown_guidance(total_yarn_memory_mb, memory_breakdown, storage_me
             ]
         }))
 
-        display_utilisation_scorecard(total_yarn_memory_mb, total_memory_utilised, total_cores_utilised,
-                                      total_physical_cores)
-
 
 def display_utilisation_scorecard(total_yarn_memory_mb, total_memory_utilised, total_cores_utilised,
-                                  total_physical_cores):
+                                  total_physical_cores, key):
     utilisation_container = st.container(border=True)
     title, memory, cpu = utilisation_container.columns(3)
-    title.markdown("<h5 style='text-align: center; vertical-align: middle;'>Utilisation Scorecard</h5>",
-                   unsafe_allow_html=True)
+    #title.markdown("<h5 style='text-align: center; vertical-align: middle;'>Utilisation Scorecard</h5>",
+    #               unsafe_allow_html=True)
+
+    submit_job_button = title.button("Submit Spark Job", key=key)
     memory.metric("Memory Utilisation", f"{total_memory_utilised}m",
                   f"{round((total_memory_utilised - total_yarn_memory_mb) / total_yarn_memory_mb * 100, 2)}%",
                   help="This is the total memory utilised by the containers scheduled by Yarn for the application. This includes offhead and overhead memory")
     cpu.metric("CPU Utilisation", f"{total_cores_utilised} vcores",
                f"{round((total_cores_utilised - total_physical_cores) / total_physical_cores * 100, 2)}%")
+    return submit_job_button
 
 
 def recommendations(num_workers, cores_per_node, reserve_core, total_yarn_memory_mb, spark_executor_cores,
@@ -302,10 +298,10 @@ def recommendations(num_workers, cores_per_node, reserve_core, total_yarn_memory
                                                spark_onheap_memory, spark_num_executors,
                                                spark_dynamicallocation_enabled)
 
-            submit_job = st.button("Submit Spark Job", key="default")
-            if submit_job:
-                job_submission_display_tabs(df, cluster_name, region)
-            st.write(df)
+            # submit_job = st.button("Submit Spark Job", key="default")
+            # if submit_job:
+            #    job_submission_display_tabs(df, cluster_name, region)
+            # st.write(df)
         else:
             st.warning(
                 "No executors can be allocated with the current configurations. Please tune the parameters")
@@ -327,9 +323,7 @@ def recommendations(num_workers, cores_per_node, reserve_core, total_yarn_memory
         total_physical_cores = (
                                        cores_per_node - 1) * num_workers if reserve_core == "Yes" else cores_per_node * num_workers
 
-        display_utilisation_scorecard(
-            total_yarn_memory_mb, total_memory_utilised, total_cores_utilised, total_physical_cores)
-    return storage_memory, execution_memory, user_memory, total_memory_utilised, total_cores_utilised, total_physical_cores
+    return storage_memory, execution_memory, user_memory, total_memory_utilised, total_cores_utilised, total_physical_cores, df
 
 
 def spark_executor_config(executor, num_workers, capacity_scheduler, yarn_cpu_vcores, yarn_memory_mb,
@@ -347,8 +341,8 @@ def spark_executor_config(executor, num_workers, capacity_scheduler, yarn_cpu_vc
                     f"Setting `spark.executor.cores` to {spark_executor_cores} will leave {yarn_cpu_vcores % spark_executor_cores} core/s per node unused & result in under-utilisation of CPU")
 
         spark_executor_memory_overhead_percent = (
-                    st.number_input("spark.executor.memoryOverheadFactor %", 0, 100, value=6,
-                                    help="""6%-10% ideally. Allocate more as executor size increases. This is done as non-JVM tasks need more non-JVM heap space and such tasks commonly fail with "Memory Overhead Exceeded" errors.""") / 100)
+                st.number_input("spark.executor.memoryOverheadFactor %", 0, 100, value=6,
+                                help="""6%-10% ideally. Allocate more as executor size increases. This is done as non-JVM tasks need more non-JVM heap space and such tasks commonly fail with "Memory Overhead Exceeded" errors.""") / 100)
         spark_memory_fraction = st.number_input("spark.memory.fraction", value=0.6,
                                                 help="The default is 0.6 in Spark 3.x. Recommended to use the default")
         spark_memory_storage_fraction = st.number_input("spark.memory.storageFraction", value=0.5,
