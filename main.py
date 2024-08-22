@@ -1,5 +1,5 @@
 import streamlit as st
-from utils import *
+from utils.utils import *
 
 def main():
     set_page_header_format()
