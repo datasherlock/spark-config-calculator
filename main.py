@@ -86,7 +86,7 @@ def main():
 
     with right_container:
         st.subheader("Is that enough?")
-        input_data_size_raw = st.text_input("What is the total size of the data you are going to process?", value='1t')
+        input_data_size_raw = st.text_input("What is the total size of the data you are going to process?", value='1t', help='e.g. 2048m, 2g, 1t, 1p')
         input_data_size = convert_to_megabytes(input_data_size_raw)
         if_joins = st.radio("Do you have any complex joins or aggregations that result in shuffling?",
                             options=["Yes", "No"])
