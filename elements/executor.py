@@ -1,7 +1,7 @@
 import math
 import streamlit as st
 from scipy.optimize import fsolve
-
+import pandas as pd
 from elements.node import NodeConfig
 from utils.utils import create_recommendations_matrix, convert_to_megabytes
 
@@ -156,3 +156,25 @@ class SparkExecutorConfig(NodeConfig):
 
             self.total_physical_cores = (
                                                 self.cores_per_node - 1) * self.num_workers if self.reserve_core == "Yes" else self.cores_per_node * self.num_workers
+
+
+    @st.dialog("On-heap memory breakdown")
+    def memory_breakdown_guidance(self):
+
+        df = pd.DataFrame({
+                'Memory Type': [
+                    f"Storage Memory (in MiB) = {self.storage_memory}",
+                    f"Execution Memory (in MiB) = {self.execution_memory}",
+                    f"User memory (in MiB) = {self.user_memory}",
+                    "Reserved Memory (in MiB) = 300"
+                ],
+                'Explanation': [
+                    "Used for caching, broadcast variables, etc. Supports spilling to disk",
+                    """Used for intermediate data during shuffles, joins, etc. 
+                        Disk spill supported. 
+                        Can borrow space from Storage memory. May possibly end up with smaller storage space than initial calculations""",
+                    "Used to store data structures. Potential cause for OOMs",
+                    "Set aside a fixed amount of memory for non-storage, non-execution purposes"
+                ]
+            })
+        st.write(df)

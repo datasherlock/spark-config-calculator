@@ -39,6 +39,8 @@ class ClusterConfig:
                 options=["Default Resource Calculator", "Dominant Resource Calculator"],
                 help=self._get_scheduler_help_notes()
             )
+            if self.capacity_scheduler == "Dominant Resource Calculator":
+                container_configs.warning("*The Dominant Resource Calculator calculations are still WIP.")
 
     def get_configs(self):
         return self.num_workers, self.capacity_scheduler, self.cluster_name, self.region

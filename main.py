@@ -84,6 +84,7 @@ def main():
                         job_submission_display_tabs(revised_executor_obj.df, revised_executor_obj.cluster_name,
                                                     revised_executor_obj.region)
 
+
     with right_container:
         st.subheader("Is that enough?")
         input_data_size_raw = st.text_input("What is the total size of the data you are going to process?", value='1t', help='e.g. 2048m, 2g, 1t, 1p')
@@ -119,7 +120,16 @@ def main():
             st.info(f"""Your cluster size is sufficient""")
 
         #workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size)
-        if st.button("Click To Learn More"): workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size/1024)
+
+        learn_more_button_col, onheap_button_col = st.columns(2)
+
+        if learn_more_button_col.button("Click To Learn More"): workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size/1024)
+        onheap_button = onheap_button_col.button("Onheap Memory Split")
+        if onheap_button:
+            try:
+                revised_executor_obj.memory_breakdown_guidance()
+            except UnboundLocalError as e:
+                executor_obj.memory_breakdown_guidance()
 
     set_footer()
 
