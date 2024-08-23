@@ -58,11 +58,6 @@ class NodeConfig(ClusterConfig):
                 - Read my blog at https://medium.com/better-programming/understanding-cpu-oversubscription-in-dataproc-hadoop-95eb92e4f45d
                 """)
                 if self.oversubscribe_cpu:
-                    st.markdown("""
-                    - This property can be set/modified in the `yarn-site.xml` file. The property is `yarn.nodemanager.resource.cpu-vcores` 
-                    - Learn more at https://medium.com/better-programming/understanding-cpu-oversubscription-in-dataproc-hadoop-95eb92e4f45d
-                    - Oversubscribe with caution since CPU is a finite resource. 
-                    """)
                     self.yarn_cpu_vcores = st.number_input(
                         "YARN CPU vCores", value=self.cores_per_node, disabled=False,
                         help="1 core should be reserved for OS daemons"

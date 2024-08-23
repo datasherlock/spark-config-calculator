@@ -95,7 +95,7 @@ def set_page_header_format():
             <a href="https://buymeacoffee.com/datasherlock">Buy me a coffee</a>
         </div>
     """
-    st.markdown("""<p \>""", unsafe_allow_html=True)
+    st.markdown("""<p />""", unsafe_allow_html=True)
     st.markdown("<h1 style='text-align: center; '>Spark Configuration Calculator</h1>", unsafe_allow_html=True)
     st.markdown(navbar, unsafe_allow_html=True)
 
@@ -118,62 +118,26 @@ def set_page_header_format():
     #feedback.markdown("""Share your feedback at [Github Repo Issues](https://github.com/datasherlock/spark-config-calculator/issues)""")
 
 
-def revised_recommendations(num_workers, capacity_scheduler, reserve_core, cores_per_node, \
-                            yarn_memory_mb, total_yarn_memory_mb, spark_executor_cores, \
-                            spark_executor_memory_overhead_percent, spark_memory_fraction, \
-                            spark_memory_storage_fraction, spark_offheap_memory, spark_submit_deploy_mode, \
-                            spark_onheap_memory, revised, total_physical_cores, spark_dynamicallocation_enabled, \
-                            cluster_name, region, yarn_scheduler_minimum_allocation_mb):
-    with revised:
-        if capacity_scheduler == "Default Resource Calculator":
-            revised_spark_executor_memory = convert_to_megabytes(
-                st.text_input("Revised spark.executor.memory", value=str(spark_onheap_memory) + 'm'))
-            #print(f"revised_spark_executor_memory = {revised_spark_executor_memory}")
-            revised_total_container_size_mb = math.ceil((spark_offheap_memory + max(384,
-                                                                                    spark_executor_memory_overhead_percent * revised_spark_executor_memory) +
-                                                         revised_spark_executor_memory) / yarn_scheduler_minimum_allocation_mb) * yarn_scheduler_minimum_allocation_mb
-            #print(f"revised_total_container_size_mb = {revised_total_container_size_mb}")
-            revised_num_executors_per_node_memory = math.floor(yarn_memory_mb / revised_total_container_size_mb)
-            revised_num_executors = max(0,
-                                        revised_num_executors_per_node_memory * num_workers) if spark_submit_deploy_mode == "client" else max(
-                0, revised_num_executors_per_node_memory * num_workers) - 1
-
-            if revised_num_executors > 0:
-                if math.floor(yarn_memory_mb % revised_total_container_size_mb) > 0:
-                    st.warning(
-                        f"{math.floor(yarn_memory_mb % revised_total_container_size_mb)}  MiB will be unused per node resulting in inefficient utilisation")
-
-                df_revised = create_recommendations_matrix(spark_executor_cores, spark_executor_memory_overhead_percent, \
-                                                           spark_memory_fraction, spark_memory_storage_fraction, \
-                                                           spark_offheap_memory, spark_submit_deploy_mode, \
-                                                           revised_spark_executor_memory, revised_num_executors,
-                                                           spark_dynamicallocation_enabled)
-
-                revised_memory_utilised = round(revised_total_container_size_mb * \
-                                                revised_num_executors, 2)
-                revised_cores_utilised = spark_executor_cores * revised_num_executors * num_workers
-
-                storage_memory = round(
-                    (revised_spark_executor_memory - 300) * spark_memory_storage_fraction * spark_memory_fraction, 2)
-                execution_memory = round(
-                    (revised_spark_executor_memory - 300) * spark_memory_fraction * (1 - spark_memory_storage_fraction),
-                    2)
-                user_memory = round(revised_spark_executor_memory - (storage_memory + execution_memory) - 300, 2)
-
-                total_physical_cores = (
-                                               cores_per_node - 1) * num_workers if reserve_core == "Yes" else cores_per_node * num_workers
-
-                physical_cores = cores_per_node * num_workers
-
-                # display_utilisation_scorecard(total_yarn_memory_mb, revised_memory_utilised, revised_cores_utilised,
-                #                              total_physical_cores)
-                return storage_memory, execution_memory, user_memory, revised_memory_utilised, revised_cores_utilised, total_physical_cores, df_revised, revised_spark_executor_memory, revised_num_executors
-            else:
-                st.warning("No executors can be allocated with the current configurations. Please tune the parameters")
-
-
-        else:
-            st.write("Not applicable for DominantResourceCalculator")
+#@st.dialog("Recommendations")
+def write_dataframe(df):
+    st.dataframe(df["Recommended Spark Configurations"], use_container_width=True, hide_index=True)
+    with st.expander("Click To View Detailed Explanations", expanded=False):
+        styled_df = df.style.set_properties(
+            **{
+                'font-size': '10pt',  # Set font size
+                'white-space': 'pre-wrap',  # Enable text wrapping
+                'word-wrap': 'break-word'  # Ensure long words are wrapped
+            }
+        ).set_table_styles(
+            [
+                {"selector": "th", "props": [("text-align", "center"), ("font-size", "10pt")]},
+                # Center header text and set font size
+                {"selector": "td", "props": [("text-align", "left"), ("font-size", "10pt"), ("vertical-align", "top")]}
+                # Align text to the left and top
+            ]
+        )
+        # Display the styled DataFrame in Streamlit
+        st.dataframe(df, hide_index=True, use_container_width=True)
 
 
 @st.dialog("Submission Commands")
@@ -519,7 +483,6 @@ def render_memory_breakdown_visual(total_yarn_memory_mb):
     ctr_spark_executor_memory.write(f"{total_yarn_memory_mb}m")
 
 
-
 def calculate_executor_size():
     st.subheader("Spark Executor Memory Calculator")
 
@@ -571,4 +534,26 @@ def calculate_executor_size():
     - Monitor your Spark job's performance and adjust memory allocation if you encounter issues like out-of-memory errors or excessive garbage collection.
     """)
 
+@st.dialog("Detailed Explanation")
+def workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size):
+    st.markdown(f"""
+        ##### Details
 
+        1. **Executor Configuration**:
+           - You can pack a maximum of **{exp_num_executors} executors** at one time.
+           - Each executor is configured with **{executor_obj.spark_executor_cores} cores**.
+
+        2. **Input Data Distribution**:
+           - The total input data volume is **{input_data_size} GiB**.
+           - Each executor will process approximately **{input_data_size / exp_num_executors:.2f} GiB**, assuming a balanced distribution of data.
+
+        3. **Complexity and Memory Requirements**:
+           - The **complexity factor** influences additional memory usage. Considering this, each executor will handle approximately **{(input_data_size / exp_num_executors) * complexity_factor:.2f} GiB**.
+           - Including the **overhead factor** of **{executor_obj.spark_executor_memory_overhead_percent * 100}%**, you will need approximately **{(input_data_size / exp_num_executors) * complexity_factor * (1 + executor_obj.spark_executor_memory_overhead_percent):.2f} GiB** of memory per executor.
+
+        4. **Partitioning Strategy**:
+           - You can work with **{exp_num_executors * executor_obj.spark_executor_cores} partitions** at a minimum.
+           - Based on [Spark's best practices](https://spark.apache.org/docs/latest/rdd-programming-guide.html#parallelized-collections), it is recommended to target **2-4 partitions per core**.
+           - This means you could optimize for up to **{exp_num_executors * executor_obj.spark_executor_cores * 4} partitions**, depending on CPU utilization.
+           - Multiple partitions per core help ensure that each core remains busy, reducing idle time and improving overall resource utilization.
+        """)

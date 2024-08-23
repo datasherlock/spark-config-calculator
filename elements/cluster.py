@@ -36,7 +36,7 @@ class ClusterConfig:
 
             self.capacity_scheduler = container_configs.selectbox(
                 "Capacity Scheduler",
-                options=["Dominant Resource Calculator", "Default Resource Calculator"],
+                options=["Default Resource Calculator", "Dominant Resource Calculator"],
                 help=self._get_scheduler_help_notes()
             )
 
