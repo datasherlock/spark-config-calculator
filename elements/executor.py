@@ -1,3 +1,29 @@
+# MIT License
+#
+# Copyright (c) 2024 www.jeromerajan.com
+#
+# Author: Jerome Rajan
+# Created: 2024
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+
 import math
 import streamlit as st
 from scipy.optimize import fsolve
@@ -157,24 +183,29 @@ class SparkExecutorConfig(NodeConfig):
             self.total_physical_cores = (
                                                 self.cores_per_node - 1) * self.num_workers if self.reserve_core == "Yes" else self.cores_per_node * self.num_workers
 
-
     @st.dialog("On-heap memory breakdown")
     def memory_breakdown_guidance(self):
 
         df = pd.DataFrame({
-                'Memory Type': [
-                    f"Storage Memory (in MiB) = {self.storage_memory}",
-                    f"Execution Memory (in MiB) = {self.execution_memory}",
-                    f"User memory (in MiB) = {self.user_memory}",
-                    "Reserved Memory (in MiB) = 300"
-                ],
-                'Explanation': [
-                    "Used for caching, broadcast variables, etc. Supports spilling to disk",
-                    """Used for intermediate data during shuffles, joins, etc. 
+            'Memory Type': [
+                f"Storage Memory (in MiB) = {self.storage_memory}",
+                f"Execution Memory (in MiB) = {self.execution_memory}",
+                f"User memory (in MiB) = {self.user_memory}",
+                "Reserved Memory (in MiB) = 300"
+            ],
+            'Explanation': [
+                "Used for caching, broadcast variables, etc. Supports spilling to disk",
+                """Used for intermediate data during shuffles, joins, etc. 
                         Disk spill supported. 
                         Can borrow space from Storage memory. May possibly end up with smaller storage space than initial calculations""",
-                    "Used to store data structures. Potential cause for OOMs",
-                    "Set aside a fixed amount of memory for non-storage, non-execution purposes"
-                ]
-            })
+                "Used to store data structures. Potential cause for OOMs",
+                "Set aside a fixed amount of memory for non-storage, non-execution purposes"
+            ]
+        })
+
+        df_bar = pd.DataFrame([(self.storage_memory, self.execution_memory, self.user_memory, 300)],
+                              columns=['Storage Memory', 'Execution Memory', 'User Memory', 'Reserved Memory'],
+                              index=[" "])
+
+        st.bar_chart(df_bar, use_container_width=True, x_label='Memory Breakdown')
         st.write(df)
