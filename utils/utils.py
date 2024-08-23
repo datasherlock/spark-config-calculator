@@ -8,17 +8,21 @@ from scipy.optimize import fsolve
 
 
 def convert_to_megabytes(size_str):
-    if size_str[-1] == 'k':
-        multiplier = 1024
-    elif size_str[-1] == 'm':
-        multiplier = 1048576
-    elif size_str[-1] == 'g':
-        multiplier = 1073741824
+    if size_str[-1].lower() == 'k':
+        multiplier = 1024  # kilobytes
+    elif size_str[-1].lower() == 'm':
+        multiplier = 1048576  # megabytes
+    elif size_str[-1].lower() == 'g':
+        multiplier = 1073741824  # gigabytes
+    elif size_str[-1].lower() == 't':
+        multiplier = 1099511627776  # terabytes
+    elif size_str[-1].lower() == 'p':
+        multiplier = 1125899906842624  # petabytes
     else:
-        st.error("Invalid size format")
+        st.error("Invalid size format. Please use 'k', 'm', 'g', 't', or 'p'.")
         exit(-1)
 
-    numeric_value = float(size_str[:-1]) * multiplier / 1024 / 1024
+    numeric_value = float(size_str[:-1]) * multiplier / 1024 / 1024  # Convert to megabytes
     return numeric_value
 
 
