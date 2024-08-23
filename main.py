@@ -1,13 +1,15 @@
-import math
-
-import streamlit as st
+from elements.executor import SparkExecutorConfig
+from elements.node import NodeConfig
 from utils.utils import *
+import streamlit as st
+import math
+import copy
 
 
 def main():
     set_page_header_format()
 
-    left, middle, right = st.columns([0.3, 0.5, 0.2])
+    left, middle, right = st.columns([0.3, 0.35, 0.4])
     left_container = left.container(border=True)
     right_container = right.container(border=True)
     middle_container = middle.container(border=True)
@@ -15,100 +17,77 @@ def main():
     with left_container:
         cluster, node, executor = st.tabs(["Cluster Configuration", "Node Configuration", "Executor Configuration"])
 
-        num_workers, capacity_scheduler, cluster_name, region = cluster_configs(cluster)
-        cores_per_node, yarn_cpu_vcores, reserve_core, yarn_memory_mb, total_yarn_memory_mb, yarn_scheduler_minimum_allocation_mb = node_config(
-            node, num_workers, capacity_scheduler)
-        spark_executor_cores, spark_executor_memory_overhead_percent, spark_memory_fraction, spark_memory_storage_fraction, spark_offheap_memory, spark_submit_deploy_mode, num_executors_per_node, spark_onheap_memory, spark_num_executors, spark_dynamicallocation_enabled = spark_executor_config(
-            executor, num_workers, capacity_scheduler, yarn_cpu_vcores, yarn_memory_mb,
-            yarn_scheduler_minimum_allocation_mb)
+        # Original configuration
+        executor_obj = SparkExecutorConfig(cluster, node, executor)
+        executor_obj.configure_cluster()  # Configures cluster settings
+        executor_obj.configure_node()  # Configures node settings
+        executor_obj.configure_executor()  # Configures executor settings
 
     st.markdown("""---""")
 
     with middle_container:
+        # Display the checkbox based on the capacity scheduler used
+        revise_executor_memory = st.checkbox(
+            "Tune spark.executor.memory?") if executor_obj.capacity_scheduler == "Default Resource Calculator" else None
 
-        if capacity_scheduler == "Default Resource Calculator":
+        if revise_executor_memory:
 
-            results, revised = st.tabs(["Recommended configurations", "Revised Configurations"])
+            revised_spark_onheap_memory = convert_to_megabytes(
+                st.text_input("Revised spark.executor.memory", value=str(executor_obj.spark_onheap_memory) + 'm'))
+            revised, results = st.tabs(["Revised Configurations", "Recommended configurations"])
+            # Calculate recommendations for original configuration
+            executor_obj.calculate_recommendations(results)
+            revised_executor_obj = copy.deepcopy(executor_obj)
+            revised_executor_obj.spark_onheap_memory = revised_spark_onheap_memory
+        else:
+            results, revised = st.tabs(["Recommended configurations", " "])
+            # Calculate recommendations for original configuration
+            executor_obj.calculate_recommendations(results)
 
-            storage_memory, execution_memory, user_memory, total_memory_utilised, total_cores_utilised, total_physical_cores, df = recommendations(
-                num_workers, cores_per_node, reserve_core, total_yarn_memory_mb, spark_executor_cores,
-                spark_executor_memory_overhead_percent, spark_memory_fraction, spark_memory_storage_fraction,
-                spark_offheap_memory, spark_submit_deploy_mode, num_executors_per_node, spark_onheap_memory,
-                spark_num_executors, results, spark_dynamicallocation_enabled, cluster_name, region,
-                yarn_scheduler_minimum_allocation_mb)
+        # Display original recommendations
+        if executor_obj.df is not None:
             with results:
 
-                submit_job_button = display_utilisation_scorecard(total_yarn_memory_mb, total_memory_utilised,
-                                                                  total_cores_utilised,
-                                                                  total_physical_cores, key="default")
+                submit_job_button = display_utilisation_scorecard(
+                    total_yarn_memory_mb=executor_obj.total_yarn_memory_mb,
+                    total_memory_utilised=executor_obj.total_memory_utilised,
+                    total_cores_utilised=executor_obj.total_cores_utilised,
+                    total_physical_cores=executor_obj.total_physical_cores, key="default")
+
+                write_dataframe(executor_obj.df)
+
                 if submit_job_button:
-                    job_submission_display_tabs(df, cluster_name, region)
+                    job_submission_display_tabs(executor_obj.df, executor_obj.cluster_name, executor_obj.region)
 
-                memory_breakdown = st.expander("View On-Heap Memory Breakdown")
-                memory_breakdown_guidance(total_yarn_memory_mb, memory_breakdown, storage_memory, execution_memory,
-                                          user_memory, total_memory_utilised, total_cores_utilised,
-                                          total_physical_cores)
-                st.write(df)
+        # Revised configuration
+        if revise_executor_memory:
+            #revised_executor_obj = copy.deepcopy(executor_obj)
+
             with revised:
-                try:
-                    rev_storage_memory, rev_execution_memory, rev_user_memory, rev_total_memory_utilised, rev_total_cores_utilised, rev_total_physical_cores, df_revised, revised_spark_executor_memory, revised_num_executors = revised_recommendations(
-                        num_workers, capacity_scheduler, reserve_core, cores_per_node, yarn_memory_mb,
-                        total_yarn_memory_mb,
-                        spark_executor_cores, spark_executor_memory_overhead_percent, spark_memory_fraction,
-                        spark_memory_storage_fraction, spark_offheap_memory, spark_submit_deploy_mode,
-                        spark_onheap_memory,
-                        revised, total_physical_cores, spark_dynamicallocation_enabled, cluster_name, region,
-                        yarn_scheduler_minimum_allocation_mb)
-                    submit_job_button_revised = display_utilisation_scorecard(total_yarn_memory_mb,
-                                                                              rev_total_memory_utilised,
-                                                                              rev_total_cores_utilised,
-                                                                              rev_total_physical_cores, key="revised")
+                # Display revised recommendations
 
-                    if submit_job_button_revised:
-                        job_submission_display_tabs(df_revised, cluster_name, region)
+                # revised_executor_obj.configure_executor()  # Use the revised spark_onheap_memory
 
-                    revised_memory_breakdown = st.expander("View On-Heap Memory Breakdown")
-                    memory_breakdown_guidance(total_yarn_memory_mb, revised_memory_breakdown, rev_storage_memory,
-                                              rev_execution_memory, rev_user_memory, rev_total_memory_utilised,
-                                              rev_total_cores_utilised, rev_total_physical_cores)
+                # Calculate recommendations for revised configuration
+                revised_executor_obj.calculate_recommendations(revised, revised=True)
 
-                    st.write(df_revised)
+                if revised_executor_obj.df is not None:
 
-
-                except TypeError:
-                    pass
-        else:
-            results, _ = st.tabs(["Recommended configurations", " "])
-            storage_memory, execution_memory, user_memory, total_memory_utilised, total_cores_utilised, total_physical_cores, df = recommendations(
-                num_workers, cores_per_node, reserve_core, total_yarn_memory_mb, spark_executor_cores,
-                spark_executor_memory_overhead_percent, spark_memory_fraction, spark_memory_storage_fraction,
-                spark_offheap_memory, spark_submit_deploy_mode, num_executors_per_node, spark_onheap_memory,
-                spark_num_executors, results, spark_dynamicallocation_enabled, cluster_name, region,
-                yarn_scheduler_minimum_allocation_mb)
-            submit_job_button = display_utilisation_scorecard(total_yarn_memory_mb, total_memory_utilised,
-                                                              total_cores_utilised,
-                                                              total_physical_cores, key="default")
-            if submit_job_button:
-                job_submission_display_tabs(df, cluster_name, region)
-
-            memory_breakdown = st.expander("View On-Heap Memory Breakdown")
-            memory_breakdown_guidance(total_yarn_memory_mb, memory_breakdown, storage_memory, execution_memory,
-                                      user_memory, total_memory_utilised, total_cores_utilised,
-                                      total_physical_cores)
-            st.write(df)
-        recommendation_notes = st.container(border=True)
-        if capacity_scheduler == "Default Resource Calculator":
-            recommendation_notes.markdown("""
-                        - These configurations ensure that all the memory is used for executors with the assumption that each executor will consume the requested cores. 
-                        - But since you are using `DefaultResourceCalculator`, the container allocation can be done using memory alone leaving CPU sharing to be managed by the OS
-                        - You can reduce the `spark.executor.memory` to a smaller value that's more suited to your workload and run another applications concurrently.
-                        - This way, Yarn will schedule more executors requested by the next application as long as there is memory available.
-                        - Click the revised configurations tab above to tune the executor memory and see the revised configurations based on different values of `spark.executor.memory`
-                        """)
+                    submit_job_button_rev = display_utilisation_scorecard(
+                        total_yarn_memory_mb=revised_executor_obj.total_yarn_memory_mb,
+                        total_memory_utilised=revised_executor_obj.total_memory_utilised,
+                        total_cores_utilised=revised_executor_obj.total_cores_utilised,
+                        total_physical_cores=revised_executor_obj.total_physical_cores, key="revised")
+                    write_dataframe(revised_executor_obj.df)
+                    if submit_job_button_rev:
+                        # Handle revised job submission logic here
+                        job_submission_display_tabs(revised_executor_obj.df, revised_executor_obj.cluster_name,
+                                                    revised_executor_obj.region)
 
     with right_container:
         st.subheader("Is that enough?")
-        input_data_size = st.number_input("What is the total size of the data you are going to process in GiB?")
+        input_data_size_raw = st.text_input("What is the total size of the data you are going to process?")
+        input_data_size = convert_to_megabytes(input_data_size_raw)
         if_joins = st.radio("Do you have any complex joins or aggregations that result in shuffling?",
                             options=["Yes", "No"])
         if_cache = st.radio("Are you caching or persisting data?", options=["Yes", "No"])
@@ -121,47 +100,26 @@ def main():
         complexity_factor = if_join_factor + if_cache_factor + if_others_factor + 1
 
         try:
-            if spark_onheap_memory != revised_spark_executor_memory:
-                exp_num_executors = revised_num_executors
-                exp_spark_executor_memory = revised_spark_executor_memory
-            else:
-                exp_num_executors = spark_num_executors
-                exp_spark_executor_memory = spark_onheap_memory
+            exp_num_executors = revised_executor_obj.spark_num_executors if revise_executor_memory else executor_obj.spark_num_executors
+            exp_spark_executor_memory = revised_executor_obj.spark_onheap_memory if revise_executor_memory else executor_obj.spark_onheap_memory
+
         except:
-            exp_num_executors = spark_num_executors
-            exp_spark_executor_memory = spark_onheap_memory
+            exp_num_executors = executor_obj.spark_num_executors
+            exp_spark_executor_memory = executor_obj.spark_onheap_memory
 
         if math.ceil((input_data_size / exp_num_executors) * complexity_factor * (
-                1 + spark_executor_memory_overhead_percent)) * 1024 > exp_spark_executor_memory:
+                1 + executor_obj.spark_executor_memory_overhead_percent)) > exp_spark_executor_memory:
             st.warning(f"""
             You are working with insufficient cluster capacity and run the risk of poor performance because of high disk IO
-            or job failures due to frequent OOMs. Try switching to Default Resource Calculator and increase the executor memory
-            where possible. 
+            or job failures due to frequent OOMs. Your workloads requires approx {math.ceil((input_data_size / exp_num_executors) * complexity_factor * (
+                1 + executor_obj.spark_executor_memory_overhead_percent))/1024:.2f}g per executor but your executor only has {exp_spark_executor_memory/1024:.2f}g.
+            Also consider increasing the Spark Overhead memory if your executor size starts becoming bigger to avoid risk of OOM errors.
             """)
         else:
             st.info(f"""Your cluster size is sufficient""")
 
-        st.markdown(f"""
-        ##### Details
-
-        1. **Executor Configuration**:
-           - You have **{exp_num_executors} executors**.
-           - Each executor is configured with **{spark_executor_cores} cores**.
-
-        2. **Input Data Distribution**:
-           - The total input data volume is **{input_data_size} GiB**.
-           - Each executor will process approximately **{input_data_size / exp_num_executors:.2f} GiB**, assuming a balanced distribution of data.
-
-        3. **Complexity and Memory Requirements**:
-           - The **complexity factor** influences additional memory usage. Considering this, each executor will handle approximately **{(input_data_size / exp_num_executors) * complexity_factor:.2f} GiB**.
-           - Including the **overhead factor** of **{spark_executor_memory_overhead_percent}%**, you will need approximately **{math.ceil((input_data_size / exp_num_executors) * complexity_factor * (1 + spark_executor_memory_overhead_percent))} GiB** of memory per executor.
-
-        4. **Partitioning Strategy**:
-           - You can work with **{exp_num_executors * spark_executor_cores} partitions** at a minimum.
-           - Based on [Spark's best practices](https://spark.apache.org/docs/latest/rdd-programming-guide.html#parallelized-collections), it is recommended to target **2-4 partitions per core**.
-           - This means you could optimize for up to **{exp_num_executors * spark_executor_cores * 4} partitions**, depending on CPU utilization.
-           - Multiple partitions per core help ensure that each core remains busy, reducing idle time and improving overall resource utilization.
-        """)
+        #workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size)
+        if st.button("Click To Learn More"): workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size/1024)
 
     set_footer()
 
