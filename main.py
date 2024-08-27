@@ -36,7 +36,7 @@ import copy
 def main():
     set_page_header_format()
 
-    left, middle, right = st.columns([0.3, 0.35, 0.4])
+    left, middle, right = st.columns([0.3, 0.4, 0.25])
     left_container = left.container(border=True)
     right_container = right.container(border=True)
     middle_container = middle.container(border=True)

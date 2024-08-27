@@ -174,7 +174,7 @@ class SparkExecutorConfig(NodeConfig):
                     spark_executor_memory - (self.storage_memory + self.execution_memory) - 300, 2)
 
                 self.total_memory_utilised = round(total_container_size_mb * self.spark_num_executors, 2)
-                self.total_cores_utilised = self.spark_executor_cores * self.spark_num_executors * self.num_workers
+                self.total_cores_utilised = self.spark_executor_cores * self.spark_num_executors
 
             else:
                 st.warning(
