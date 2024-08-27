@@ -30,6 +30,7 @@ from scipy.optimize import fsolve
 import pandas as pd
 from elements.node import NodeConfig
 from utils.utils import create_recommendations_matrix, convert_to_megabytes
+import matplotlib.pyplot as plt
 
 
 class SparkExecutorConfig(NodeConfig):
@@ -185,7 +186,36 @@ class SparkExecutorConfig(NodeConfig):
 
     @st.dialog("On-heap memory breakdown")
     def memory_breakdown_guidance(self):
+        # Data for the bar chart
+        df_bar = pd.DataFrame({
+            'Storage Memory': [self.storage_memory],
+            'Execution Memory': [self.execution_memory],
+            'User Memory': [self.user_memory],
+            'Reserved Memory': [300]
+        }, index=[" "])
 
+        # Creating a stacked bar chart
+        fig, ax = plt.subplots()
+
+        # Plot each bar stack and add the value inside the bar
+        bottom = 0
+        for column in df_bar.columns:
+            ax.bar(df_bar.index, df_bar[column], bottom=bottom, label=column)
+            for i, value in enumerate(df_bar[column]):
+                label_value_text = f'{column}: {int(value)} MiB'
+                ax.text(i, bottom + value / 2, label_value_text, ha='center', va='center', color='white', fontsize=10)
+            bottom += df_bar[column]
+
+        # Adding labels and title
+        ax.set_xlabel('Memory Breakdown')
+        ax.set_ylabel('Memory (MiB)')
+        ax.set_title('Memory Breakdown')
+        # ax.legend()
+
+        # Display the plot in Streamlit
+        st.pyplot(fig)
+
+        # Creating and displaying the DataFrame with explanations
         df = pd.DataFrame({
             'Memory Type': [
                 f"Storage Memory (in MiB) = {self.storage_memory}",
@@ -196,16 +226,12 @@ class SparkExecutorConfig(NodeConfig):
             'Explanation': [
                 "Used for caching, broadcast variables, etc. Supports spilling to disk",
                 """Used for intermediate data during shuffles, joins, etc. 
-                        Disk spill supported. 
-                        Can borrow space from Storage memory. May possibly end up with smaller storage space than initial calculations""",
+                    Disk spill supported. 
+                    Can borrow space from Storage memory. May possibly end up with smaller storage space than initial calculations""",
                 "Used to store data structures. Potential cause for OOMs",
                 "Set aside a fixed amount of memory for non-storage, non-execution purposes"
             ]
         })
 
-        df_bar = pd.DataFrame([(self.storage_memory, self.execution_memory, self.user_memory, 300)],
-                              columns=['Storage Memory', 'Execution Memory', 'User Memory', 'Reserved Memory'],
-                              index=[" "])
-
-        st.bar_chart(df_bar, use_container_width=True, x_label='Memory Breakdown')
         st.write(df)
+
