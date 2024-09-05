@@ -86,6 +86,9 @@ def set_page_header_format():
         initial_sidebar_state="expanded"
     )
 
+    st.text("This application helps you understand Spark memory management "
+              "and serves as a calculator to analyse your own workloads ")
+
     st.markdown(
         """
             <style>
