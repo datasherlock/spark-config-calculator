@@ -31,7 +31,7 @@ from utils.utils import *
 import streamlit as st
 import math
 import copy
-
+import random
 
 def main():
     set_page_header_format()
@@ -112,10 +112,84 @@ def main():
                                                     revised_executor_obj.region)
 
 
-    with right_container:
+    with (right_container):
         st.subheader("Is that enough?")
-        input_data_size_raw = st.text_input("What is the total size of the data you are going to process?", value='1t', help='e.g. 2048m, 2g, 1t, 1p')
+        # Initialize session state for selectbox and textbox
+        if 'select_source_type' not in st.session_state:
+            st.session_state.select_source_type = "-- Select Type --"
+
+        input_data_size_raw = st.text_input("What is the total size of the data you are going to process?", value='1t', help='e.g. 2048m, 2g, 1t, 1p',
+                                            on_change=lambda: st.session_state.update({'select_source_type': "-- Select Type --"}))
         input_data_size = convert_to_megabytes(input_data_size_raw)
+        # Initialize session state variables if not already present
+        if 'file_type_workbook' not in st.session_state:
+            st.session_state['file_type_workbook'] = {
+                'clicked': False,
+                'max_partition_bytes': None,
+                'file_sizes': []
+            }
+
+        # Define a function to set clicked to True when a source is selected
+        def set_clicked_true():
+            st.session_state.file_type_workbook['clicked'] = True
+
+        # Select the type of source
+        source_type = st.selectbox(
+            "Select type of source",
+            ["-- Select Type --", "File", "Database"],
+            on_change=set_clicked_true,
+            key = "select_source_type"
+        )
+
+        # Logic based on source_type
+        if source_type == "-- Select Type --":
+            pass
+        elif source_type == "File":
+            if st.session_state.file_type_workbook['clicked']:
+                # Assuming executor_obj and input_data_size are already defined elsewhere
+                # You can use them here as part of your calculation
+                file_type_workbook(executor_obj, input_data_size)
+
+            file_sizes = st.session_state.file_type_workbook['file_sizes']
+            max_partition_bytes = st.session_state.file_type_workbook['max_partition_bytes']
+            # Calculate the safe partition size based on 75% of executor memory
+            safe_partition_size = 0.75 * executor_obj.spark_onheap_memory * 1024 * 1024
+            # Determine the final partition size considering both max_partition_bytes and executor memory
+            final_max_partition_size = min(max_partition_bytes, safe_partition_size) / 1024 / 1024
+            # Calculate the number of partitions per file
+            partitions_per_file = [math.ceil(file_size / final_max_partition_size) for file_size in file_sizes]
+            # Total partitions
+            num_partitions_for_read = sum(partitions_per_file)
+            partition_core_ratio = num_partitions_for_read / executor_obj.total_cores_utilised
+
+
+            if partition_core_ratio < 2 or partition_core_ratio > 4:
+                st.warning(
+                    f"""Warning: The current partition-to-core ratio is {partition_core_ratio:.2f}. 
+    This ratio indicates that there are {num_partitions_for_read} partitions relative to the 
+    {executor_obj.total_cores_utilised} available cores. The recommended range is 2 - 4 """)
+                with st.expander("Click here to read more"):
+                    st.warning("""
+                        - **Optimal Ratio Range:** It is recommended to maintain a partition-to-core ratio between 2 and 4 for optimal performance. 
+                        Ratios outside this range can lead to potential performance issues:
+                          - **Ratio Below 2:** A ratio below 2 may indicate that there are too few partitions relative to the available cores. 
+                          This can result in underutilization of the cluster's resources, causing tasks to complete more slowly due to insufficient parallelism.
+                          - **Ratio Above 4:** A ratio above 4 suggests there are too many partitions relative to the available cores. 
+                          This could lead to excessive task scheduling overhead, increased I/O operations, and inefficient resource utilization.
+                    
+                        **Action Required:** 
+                        Please consider adjusting the number of input files, the size of each partition (`spark.sql.files.maxPartitionBytes`), 
+                        or the cluster configuration (e.g., the number of cores) to bring this ratio within the recommended range. 
+                        This adjustment will help ensure that your Spark job runs efficiently, fully utilizing the available resources 
+                        without incurring unnecessary overhead.
+                        """)
+            else:
+                st.info(f"""The current partition-to-core ratio is {partition_core_ratio:.2f} which is within the recommended range""")
+        else:
+            st.info(f"""You have about {executor_obj.total_cores_utilised} cores in your cluster and it is recommended to have each core assigned 2-4 partitions. When reading 
+            {input_data_size_raw} from the DB, 
+             set the partition count between {executor_obj.total_cores_utilised*2} to {executor_obj.total_cores_utilised*4} while reading. """)
+
         if_joins = st.radio("Do you have any complex joins or aggregations that result in shuffling?",
                             options=["Yes", "No"])
         if_cache = st.radio("Are you caching or persisting data?", options=["Yes", "No"])
@@ -159,6 +233,9 @@ def main():
                 executor_obj.memory_breakdown_guidance()
 
     set_footer()
+
+
+
 
 
 if __name__ == "__main__":

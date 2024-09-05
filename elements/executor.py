@@ -181,8 +181,7 @@ class SparkExecutorConfig(NodeConfig):
                     "No executors can be allocated with the current configurations. Please tune the parameters")
                 return
 
-            self.total_physical_cores = (
-                                                self.cores_per_node - 1) * self.num_workers if self.reserve_core == "Yes" else self.cores_per_node * self.num_workers
+            self.total_physical_cores = (self.cores_per_node - 1) * self.num_workers if self.reserve_core == "Yes" else self.cores_per_node * self.num_workers
 
     @st.dialog("On-heap memory breakdown")
     def memory_breakdown_guidance(self):

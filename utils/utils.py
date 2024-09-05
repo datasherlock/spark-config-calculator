@@ -29,6 +29,7 @@ import math
 import streamlit as st
 import pandas as pd
 from scipy.optimize import fsolve
+import numpy as np
 
 
 def convert_to_megabytes(size_str):
@@ -585,3 +586,53 @@ def workload_details_explanation(complexity_factor, executor_obj, exp_num_execut
            - This means you could optimize for up to **{exp_num_executors * executor_obj.spark_executor_cores * 4} partitions**, depending on CPU utilization.
            - Multiple partitions per core help ensure that each core remains busy, reducing idle time and improving overall resource utilization.
         """)
+
+# Helper to generate file sizes from log-normal and scale them to fit total volume
+def generate_file_sizes_from_log_normal(min_file_size, max_file_size, total_data_size, file_count):
+    # Estimate mean and sigma for log-normal based on min/max (adjust sigma as needed)
+    mean_file_size = (min_file_size + max_file_size) / 2
+    sigma = 0.5  # Adjust for more/less variance
+
+    # Generate log-normal distributed file sizes
+    file_sizes = np.random.lognormal(mean=np.log(mean_file_size), sigma=sigma, size=file_count)
+
+    # Clip file sizes to stay within min/max bounds
+    file_sizes = np.clip(file_sizes, min_file_size, max_file_size)
+
+    # Scale the file sizes to match the total volume
+    total_generated_size = sum(file_sizes)
+    scaling_factor = total_data_size / total_generated_size
+    scaled_file_sizes = file_sizes * scaling_factor
+
+    return scaled_file_sizes
+
+
+def generate_file_sizes_from_equal_distribution(total_data_size, file_count):
+    # Divide the total data size evenly among the file count
+    file_sizes = np.full(file_count, total_data_size / file_count)
+    return file_sizes
+
+@st.dialog("Workbook")
+def file_type_workbook(executor_obj, input_data_size):
+    input_data_file_count = st.number_input("""How many files is the source data split into? """, step=1, value=1,
+                                            min_value=1)
+    max_partition_bytes = st.number_input("What is the the value of `spark.sql.files.maxPartitionBytes`?",
+                                          value=134217728, min_value=1, step=1,
+                                          help="This value should be in Bytes. Default is 134217728 (128 MB)")
+    distribution = st.radio("Select distribution of file sizes", options=["Normal", "Equal"], horizontal=True)
+    if distribution == "Normal":
+        # Input min and max file sizes
+        min_file_size = st.number_input("Minimum file size (MB)", value=32, min_value=1,
+                                        help="Minimum possible file size")
+        max_file_size = st.number_input("Maximum file size (MB)", value=512, min_value=1,
+                                        help="Maximum possible file size")
+
+        # Generate file sizes based on log-normal distribution
+        file_sizes = generate_file_sizes_from_log_normal(min_file_size, max_file_size, input_data_size,
+                                                         input_data_file_count)
+
+    elif distribution == "Equal":
+        file_sizes = generate_file_sizes_from_equal_distribution(input_data_size, input_data_file_count)
+    if st.button("Submit"):
+        st.session_state.file_type_workbook = {"file_sizes": file_sizes, "max_partition_bytes": max_partition_bytes, "clicked": False}
+        st.rerun()
