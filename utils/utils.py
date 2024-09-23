@@ -620,8 +620,11 @@ def file_type_workbook(executor_obj, input_data_size):
     input_data_file_count = st.number_input("""How many files is the source data split into? """, step=1, value=1,
                                             min_value=1)
     max_partition_bytes = st.number_input("What is the the value of `spark.sql.files.maxPartitionBytes`?",
-                                          value=134217728, min_value=1, step=1,
-                                          help="This value should be in Bytes. Default is 134217728 (128 MB)")
+                                          value=134217728, min_value=1, step=134217728,
+                                          help="""This value should be in Bytes. Default is 134217728 (128 MB). 128 MB is a good starting point.
+256 MB to 512 MB is generally recommended for larger datasets or more powerful clusters.
+Increase carefully beyond 512 MB only if your cluster is well-provisioned and the job is large and complex.""")
+    st.info(f"""That's {max_partition_bytes/1048576} MB """)
     distribution = st.radio("Select distribution of file sizes", options=["Normal", "Equal"], horizontal=True)
     if distribution == "Normal":
         # Input min and max file sizes

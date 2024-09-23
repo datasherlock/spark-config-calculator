@@ -93,7 +93,8 @@ def main():
             with revised:
                 # Display revised recommendations
 
-                # revised_executor_obj.configure_executor()  # Use the revised spark_onheap_memory
+                # revised_executor_obj.configure_executor()  # Use the
+                # revised spark_onheap_memory
 
                 # Calculate recommendations for revised configuration
                 revised_executor_obj.calculate_recommendations(revised, revised=True)
@@ -120,7 +121,14 @@ def main():
 
         input_data_size_raw = st.text_input("What is the total size of the data you are going to process?", value='1t', help='e.g. 2048m, 2g, 1t, 1p',
                                             on_change=lambda: st.session_state.update({'select_source_type': "-- Select Type --"}))
+
+        disk_spill_sensitivity_factor = st.number_input("What percentage of the input volume are you willing to spill to disk",
+                                                  help="""You can start with 50% for very performance sensitive workloads and dial down up to 20% for
+                                                       general workloads""", min_value=0, max_value=100, value=50) / 100
+
         input_data_size = convert_to_megabytes(input_data_size_raw)
+
+        input_data_size_in_memory = input_data_size * disk_spill_sensitivity_factor
         # Initialize session state variables if not already present
         if 'file_type_workbook' not in st.session_state:
             st.session_state['file_type_workbook'] = {
@@ -146,9 +154,9 @@ def main():
             pass
         elif source_type == "File":
             if st.session_state.file_type_workbook['clicked']:
-                # Assuming executor_obj and input_data_size are already defined elsewhere
+                # Assuming executor_obj and input_data_size_in_memory are already defined elsewhere
                 # You can use them here as part of your calculation
-                file_type_workbook(executor_obj, input_data_size)
+                file_type_workbook(executor_obj, input_data_size_in_memory)
 
             file_sizes = st.session_state.file_type_workbook['file_sizes']
             max_partition_bytes = st.session_state.file_type_workbook['max_partition_bytes']
@@ -162,14 +170,19 @@ def main():
             num_partitions_for_read = sum(partitions_per_file)
             partition_core_ratio = num_partitions_for_read / executor_obj.total_cores_utilised
 
+            recommended_node_count_range = math.ceil((num_partitions_for_read / 4) / executor_obj.cores_per_node) - executor_obj.num_workers
+            # print(recommended_node_count_range)
+            recommended_node_count = recommended_node_count_range
+
 
             if partition_core_ratio < 2 or partition_core_ratio > 4:
                 st.warning(
                     f"""Warning: The current partition-to-core ratio is {partition_core_ratio:.2f}. 
     This ratio indicates that there are {num_partitions_for_read} partitions relative to the 
-    {executor_obj.total_cores_utilised} available cores. The recommended range is 2 - 4 """)
+    {executor_obj.total_cores_utilised} available cores. The recommended range is 2 - 4. Consider adding approximately {recommended_node_count + 4} (+- 4)  
+                        nodes with the current machine type """)
                 with st.expander("Click here to read more"):
-                    st.warning("""
+                    st.warning(f"""
                         - **Optimal Ratio Range:** It is recommended to maintain a partition-to-core ratio between 2 and 4 for optimal performance. 
                         Ratios outside this range can lead to potential performance issues:
                           - **Ratio Below 2:** A ratio below 2 may indicate that there are too few partitions relative to the available cores. 
@@ -181,7 +194,8 @@ def main():
                         Please consider adjusting the number of input files, the size of each partition (`spark.sql.files.maxPartitionBytes`), 
                         or the cluster configuration (e.g., the number of cores) to bring this ratio within the recommended range. 
                         This adjustment will help ensure that your Spark job runs efficiently, fully utilizing the available resources 
-                        without incurring unnecessary overhead.
+                        without incurring unnecessary overhead. Else, consider adding at least {recommended_node_count +4 } (+- 4) 
+                        nodes with the current machine type.
                         """)
             else:
                 st.info(f"""The current partition-to-core ratio is {partition_core_ratio:.2f} which is within the recommended range""")
@@ -209,22 +223,22 @@ def main():
             exp_num_executors = executor_obj.spark_num_executors
             exp_spark_executor_memory = executor_obj.spark_onheap_memory
 
-        if math.ceil((input_data_size / exp_num_executors) * complexity_factor * (
+        if math.ceil((input_data_size_in_memory / exp_num_executors) * complexity_factor * (
                 1 + executor_obj.spark_executor_memory_overhead_percent)) > exp_spark_executor_memory:
             st.warning(f"""
             You are working with insufficient cluster capacity and run the risk of poor performance because of high disk IO
-            or job failures due to frequent OOMs. Your workloads requires approx {math.ceil((input_data_size / exp_num_executors) * complexity_factor * (
+            or job failures due to frequent OOMs. Your workloads requires approx {math.ceil((input_data_size_in_memory / exp_num_executors) * complexity_factor * (
                 1 + executor_obj.spark_executor_memory_overhead_percent))/1024:.2f}g per executor but your executor only has {exp_spark_executor_memory/1024:.2f}g.
             Also consider increasing the Spark Overhead memory if your executor size starts becoming bigger to avoid risk of OOM errors.
             """)
         else:
             st.info(f"""Your cluster size is sufficient""")
 
-        #workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size)
+        #workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size_in_memory)
 
         learn_more_button_col, onheap_button_col = st.columns(2)
 
-        if learn_more_button_col.button("Click To Learn More"): workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size/1024)
+        if learn_more_button_col.button("Click To Learn More"): workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size_in_memory / 1024)
         onheap_button = onheap_button_col.button("Onheap Memory Split")
         if onheap_button:
             try:
