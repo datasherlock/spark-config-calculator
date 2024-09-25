@@ -24,14 +24,13 @@
 # SOFTWARE.
 
 
-
-
 from elements.executor import SparkExecutorConfig
 from utils.utils import *
 import streamlit as st
 import math
 import copy
 import random
+
 
 def main():
     set_page_header_format()
@@ -88,7 +87,7 @@ def main():
 
         # Revised configuration
         if revise_executor_memory:
-            #revised_executor_obj = copy.deepcopy(executor_obj)
+            # revised_executor_obj = copy.deepcopy(executor_obj)
 
             with revised:
                 # Display revised recommendations
@@ -112,23 +111,25 @@ def main():
                         job_submission_display_tabs(revised_executor_obj.df, revised_executor_obj.cluster_name,
                                                     revised_executor_obj.region)
 
-
     with (right_container):
         st.subheader("Is that enough?")
         # Initialize session state for selectbox and textbox
         if 'select_source_type' not in st.session_state:
             st.session_state.select_source_type = "-- Select Type --"
 
-        input_data_size_raw = st.text_input("What is the total size of the data you are going to process?", value='1t', help='e.g. 2048m, 2g, 1t, 1p',
-                                            on_change=lambda: st.session_state.update({'select_source_type': "-- Select Type --"}))
+        input_data_size_raw = st.text_input("What is the total size of the data you are going to process?", value='1t',
+                                            help='e.g. 2048m, 2g, 1t, 1p',
+                                            on_change=lambda: st.session_state.update(
+                                                {'select_source_type': "-- Select Type --"}))
 
-        disk_spill_sensitivity_factor = st.number_input("What percentage of the input volume are you willing to spill to disk",
-                                                  help="""You can start with 50% for very performance sensitive workloads and dial down up to 20% for
+        disk_spill_sensitivity_factor = st.number_input(
+            "What percentage of the input volume are you willing to spill to disk",
+            help="""You can start with 50% for very performance sensitive workloads and dial down up to 20% for
                                                        general workloads""", min_value=0, max_value=100, value=50) / 100
 
         input_data_size = convert_to_megabytes(input_data_size_raw)
 
-        input_data_size_in_memory = input_data_size * disk_spill_sensitivity_factor
+        input_data_size_in_memory = input_data_size * (1 - disk_spill_sensitivity_factor)
         # Initialize session state variables if not already present
         if 'file_type_workbook' not in st.session_state:
             st.session_state['file_type_workbook'] = {
@@ -146,7 +147,7 @@ def main():
             "Select type of source",
             ["-- Select Type --", "File", "Database"],
             on_change=set_clicked_true,
-            key = "select_source_type"
+            key="select_source_type"
         )
 
         # Logic based on source_type
@@ -160,49 +161,64 @@ def main():
 
             file_sizes = st.session_state.file_type_workbook['file_sizes']
             max_partition_bytes = st.session_state.file_type_workbook['max_partition_bytes']
-            # Calculate the safe partition size based on 75% of executor memory
-            safe_partition_size = 0.75 * executor_obj.spark_onheap_memory * 1024 * 1024
+            # Calculate the safe partition size based on memory fraction
+            safe_partition_size = (executor_obj.spark_memory_fraction * executor_obj.spark_onheap_memory * 1024 * 1024) / executor_obj.spark_executor_cores
+
+            if max_partition_bytes > safe_partition_size:
+                st.warning(f"""The value of `spark.sql.files.maxPartitionBytes` is higher than the safe partition size of {safe_partition_size} bytes. Please reduce the value""")
+
             # Determine the final partition size considering both max_partition_bytes and executor memory
             final_max_partition_size = min(max_partition_bytes, safe_partition_size) / 1024 / 1024
+
             # Calculate the number of partitions per file
             partitions_per_file = [math.ceil(file_size / final_max_partition_size) for file_size in file_sizes]
+
             # Total partitions
             num_partitions_for_read = sum(partitions_per_file)
             partition_core_ratio = num_partitions_for_read / executor_obj.total_cores_utilised
 
-            recommended_node_count_range = math.ceil((num_partitions_for_read / 4) / executor_obj.cores_per_node) - executor_obj.num_workers
+            recommended_node_count_range = math.ceil((num_partitions_for_read / 4)) - executor_obj.total_cores_utilised
             # print(recommended_node_count_range)
             recommended_node_count = recommended_node_count_range
 
-
             if partition_core_ratio < 2 or partition_core_ratio > 4:
                 st.warning(
-                    f"""Warning: The current partition-to-core ratio is {partition_core_ratio:.2f}. 
-    This ratio indicates that there are {num_partitions_for_read} partitions relative to the 
-    {executor_obj.total_cores_utilised} available cores. The recommended range is 2 - 4. Consider adding approximately {recommended_node_count + 4} (+- 4)  
-                        nodes with the current machine type """)
-                with st.expander("Click here to read more"):
-                    st.warning(f"""
+                    f"""
+                    Warning: The current partition-to-core ratio is {partition_core_ratio:.2f}. 
+                    This ratio indicates that there are {num_partitions_for_read} partitions relative to the 
+                    {executor_obj.total_cores_utilised} available cores. The recommended range is 2 - 4. 
+                                         
+                    **Action Required:** 
+                    Please consider adjusting the number of input files, the size of each partition (`spark.sql.files.maxPartitionBytes`), 
+                    or the cluster configuration (e.g., the number of cores) to bring this ratio within the recommended range. 
+                    This adjustment will help ensure that your Spark job runs efficiently, fully utilizing the available resources 
+                    without incurring unnecessary overhead. Else, consider adding at least {recommended_node_count + 4}  
+                    cores to the cluster. """)
+            else:
+                st.info(
+                    f"""The current partition-to-core ratio is {partition_core_ratio:.2f} which is within the recommended range""")
+
+            with st.expander("Click here to read more"):
+                st.info(f"""
                         - **Optimal Ratio Range:** It is recommended to maintain a partition-to-core ratio between 2 and 4 for optimal performance. 
                         Ratios outside this range can lead to potential performance issues:
-                          - **Ratio Below 2:** A ratio below 2 may indicate that there are too few partitions relative to the available cores. 
-                          This can result in underutilization of the cluster's resources, causing tasks to complete more slowly due to insufficient parallelism.
-                          - **Ratio Above 4:** A ratio above 4 suggests there are too many partitions relative to the available cores. 
-                          This could lead to excessive task scheduling overhead, increased I/O operations, and inefficient resource utilization.
+                        - **Ratio Below 2:** A ratio below 2 may indicate that there are too few partitions relative to the available cores. 
+                        This can result in under-utilization of the cluster's resources, causing tasks to complete more slowly due to insufficient parallelism.
+                        - **Ratio Above 4:** A ratio above 4 suggests there are too many partitions relative to the available cores. 
+                        This could lead to excessive task scheduling overhead, increased I/O operations, and inefficient resource utilization.
+                        - With an executor memory of {executor_obj.spark_onheap_memory}m and a memory fraction of {executor_obj.spark_memory_fraction}, the maximum
+                        volume that partitions can fit into is {(executor_obj.spark_memory_fraction * executor_obj.spark_onheap_memory)}m.
+                        But since each executor has {executor_obj.spark_executor_cores} cores, each core will be assigned one partition or task. Therefore, the maximum size of
+                        a single partition will be {safe_partition_size/1024/1024}m.
+                        - For your file source, you have set spark.sql.files.maxPartitionBytes to {max_partition_bytes} bytes 
+                        - So the size of your partition will be the smaller of the two which is {final_max_partition_size}m
+                        
                     
-                        **Action Required:** 
-                        Please consider adjusting the number of input files, the size of each partition (`spark.sql.files.maxPartitionBytes`), 
-                        or the cluster configuration (e.g., the number of cores) to bring this ratio within the recommended range. 
-                        This adjustment will help ensure that your Spark job runs efficiently, fully utilizing the available resources 
-                        without incurring unnecessary overhead. Else, consider adding at least {recommended_node_count +4 } (+- 4) 
-                        nodes with the current machine type.
-                        """)
-            else:
-                st.info(f"""The current partition-to-core ratio is {partition_core_ratio:.2f} which is within the recommended range""")
+                    """)
         else:
             st.info(f"""You have about {executor_obj.total_cores_utilised} cores in your cluster and it is recommended to have each core assigned 2-4 partitions. When reading 
             {input_data_size_raw} from the DB, 
-             set the partition count between {executor_obj.total_cores_utilised*2} to {executor_obj.total_cores_utilised*4} while reading. """)
+             set the partition count between {executor_obj.total_cores_utilised * 2} to {executor_obj.total_cores_utilised * 4} while reading. """)
 
         if_joins = st.radio("Do you have any complex joins or aggregations that result in shuffling?",
                             options=["Yes", "No"])
@@ -224,21 +240,26 @@ def main():
             exp_spark_executor_memory = executor_obj.spark_onheap_memory
 
         if math.ceil((input_data_size_in_memory / exp_num_executors) * complexity_factor * (
-                1 + executor_obj.spark_executor_memory_overhead_percent)) > exp_spark_executor_memory:
+                1 + executor_obj.spark_executor_memory_overhead_percent)) > exp_spark_executor_memory*executor_obj.spark_memory_fraction:
             st.warning(f"""
-            You are working with insufficient cluster capacity and run the risk of poor performance because of high disk IO
+            - You are working with insufficient cluster capacity and run the risk of poor performance because of high disk IO
             or job failures due to frequent OOMs. Your workloads requires approx {math.ceil((input_data_size_in_memory / exp_num_executors) * complexity_factor * (
-                1 + executor_obj.spark_executor_memory_overhead_percent))/1024:.2f}g per executor but your executor only has {exp_spark_executor_memory/1024:.2f}g.
-            Also consider increasing the Spark Overhead memory if your executor size starts becoming bigger to avoid risk of OOM errors.
+                    1 + executor_obj.spark_executor_memory_overhead_percent)) / 1024:.2f}g per executor but your executor only has 
+            {exp_spark_executor_memory*executor_obj.spark_memory_fraction / 1024:.2f}g accounting for the spark.memory.fraction which is the portion
+            where the input data can be cached, persisted or stored in DFs.
+            - Also consider increasing the Spark Overhead memory if your executor size starts becoming bigger to avoid risk of OOM errors.
             """)
         else:
             st.info(f"""Your cluster size is sufficient""")
 
-        #workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size_in_memory)
+        # workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size_in_memory)
 
         learn_more_button_col, onheap_button_col = st.columns(2)
 
-        if learn_more_button_col.button("Click To Learn More"): workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size_in_memory / 1024)
+        if learn_more_button_col.button("Click To Learn More"): workload_details_explanation(complexity_factor,
+                                                                                             executor_obj,
+                                                                                             exp_num_executors,
+                                                                                             input_data_size_in_memory / 1024)
         onheap_button = onheap_button_col.button("Onheap Memory Split")
         if onheap_button:
             try:
@@ -247,9 +268,6 @@ def main():
                 executor_obj.memory_breakdown_guidance()
 
     set_footer()
-
-
-
 
 
 if __name__ == "__main__":
