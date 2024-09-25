@@ -125,7 +125,7 @@ def main():
         disk_spill_sensitivity_factor = st.number_input(
             "What percentage of the input volume are you willing to spill to disk",
             help="""You can start with 50% for very performance sensitive workloads and dial down up to 20% for
-                                                       general workloads""", min_value=0, max_value=100, value=50) / 100
+                                                       general workloads""", min_value=0, max_value=100, value=50, step=10) / 100
 
         input_data_size = convert_to_megabytes(input_data_size_raw)
 
