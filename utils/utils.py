@@ -86,9 +86,6 @@ def set_page_header_format():
         initial_sidebar_state="expanded"
     )
 
-    st.text("This application helps you understand Spark memory management "
-              "and serves as a calculator to analyse your own workloads ")
-
     st.markdown(
         """
             <style>
@@ -193,11 +190,11 @@ def job_submission_display_tabs(df_revised, cluster_name, region):
 def generate_spark_submit_command(spark_executor_cores, spark_executor_memory_overhead_percent, spark_memory_fraction,
                                   spark_memory_storage_fraction, spark_offheap_memory, spark_submit_deploy_mode,
                                   spark_executor_memory, num_executors):
-    command = f"spark-submit --class {spark_submit_deploy_mode} --master yarn --deploy-mode {spark_submit_deploy_mode} \
+    command = f'spark-submit --class {spark_submit_deploy_mode} --master yarn --deploy-mode {spark_submit_deploy_mode} \
         --executor-memory {int(spark_executor_memory)}m --executor-cores {spark_executor_cores} --num-executors {num_executors} \
             --conf spark.memory.fraction={spark_memory_fraction} --conf spark.memory.storageFraction={spark_memory_storage_fraction} \
                 --conf spark.memory.offHeap.size={spark_offheap_memory} --conf spark.executor.memoryOverheadFactor={spark_executor_memory_overhead_percent} \
-                    --conf spark.dynamicAllocation.initialExecutors={num_executors} --conf spark.dynamicAllocation.enabled=true"
+                    --conf spark.dynamicAllocation.initialExecutors={num_executors} --conf spark.dynamicAllocation.enabled=true ----conf spark.executor.extraJavaOptions="-XX:+UseG1GC"'
 
     return command
 
@@ -226,7 +223,8 @@ def create_recommendations_matrix(spark_executor_cores, spark_executor_memory_ov
                                                 f"spark.sql.adaptive.enabled=true",
                                                 f"spark.serializer=org.apache.spark.serializer.KryoSerializer",
                                                 f"spark.driver.memory={int(spark_executor_memory)}m",
-                                                f"spark.driver.cores={spark_executor_cores}"
+                                                f"spark.driver.cores={spark_executor_cores}",
+                                                f'spark.executor.extraJavaOptions="-XX:+UseG1GC"'
                                             ] + executor_string, 'Explanation': [
                                                                                     f"Amount of memory to use per executor process",
                                                                                     "The number of cores to use on each executor in Yarn.  \n  In standalone mode, this will equal all the cores in a node",
@@ -238,7 +236,8 @@ def create_recommendations_matrix(spark_executor_cores, spark_executor_memory_ov
                                                                                     f"Adaptive Query Execution (AQE) is an optimization technique in Spark SQL that makes use of the runtime statistics to choose the most efficient query execution plan, which is enabled by default since Apache Spark 3.2.0",
                                                                                     f"This setting configures the serializer used for not only shuffling data between worker nodes but also when serializing RDDs to disk. This is recommended over the Java serializer",
                                                                                     f"Amount of memory to use for the driver process",
-                                                                                    f"The number of cores to use on the driver process"
+                                                                                    f"The number of cores to use on the driver process",
+                                                                                    f"G1GC (Garbage-First Garbage Collector) is a low-pause, server-style GC designed for applications with large heap sizes. Useful in avoiding long GC pauses"
                                                                                 ] + executor_explanation
     })
 
@@ -641,4 +640,42 @@ Increase carefully beyond 512 MB only if your cluster is well-provisioned and th
         file_sizes = generate_file_sizes_from_equal_distribution(input_data_size, input_data_file_count)
     if st.button("Submit"):
         st.session_state.file_type_workbook = {"file_sizes": file_sizes, "max_partition_bytes": max_partition_bytes, "clicked": False}
+        st.rerun()
+
+
+@st.dialog("Database Source")
+def db_bigquery_workbook(executor_obj, input_data_size):
+    # For BigQuery, allow setting the number of partitions explicitly
+    bq_partitions = st.number_input("How many partitions does the BigQuery source have?", step=1, value=50,
+                                    min_value=1,
+                                    help="This refers to how the BigQuery table is partitioned (e.g., by date).")
+
+    min_parallelism_based_on_cores = 3 * executor_obj.total_cores_utilised
+
+    minimum_parallelism = st.number_input("What's the `preferredMinParallelism` you want Spark to use to read the data from BQ?",
+                                          help = "The preferred minimal number of partitions to split the data into. "
+                                                 "Actual number may be less if BigQuery deems the data small enough. "
+                                                 "If there are not enough executors to schedule a reader per partition, some partitions may be empty."
+                                                "Defaults to the smallest of 3 times the application's default parallelism and maxParallelism.",
+                                          value=min_parallelism_based_on_cores,
+                                          min_value=1)
+
+    # Input for parallelism or read parallelism
+    maximum_parallelism = st.number_input("What is the `maxParallelism` set to in the spark-bq connector configuration?",
+                                  help="""The default is the larger of preferredMinParallelism or 20,000 as per https://github.com/GoogleCloudDataproc/spark-bigquery-connector?tab=readme-ov-file#properties""", step=1,
+                                  value=max(minimum_parallelism,20000),
+                                  min_value=minimum_parallelism)
+
+
+    num_spark_partitions = min(minimum_parallelism, maximum_parallelism)
+
+    max_partition_size = (input_data_size / num_spark_partitions)
+
+    st.info(f"""Partition size per read is set to {max_partition_size} GB""")
+    if st.button("Submit"):
+        # Store the configuration in session state for further use
+        st.session_state.bq_source_details = {
+            "max_partition_size": max_partition_size,
+            "clicked": False
+        }
         st.rerun()

@@ -216,6 +216,7 @@ def main():
                     
                     """)
         else:
+            db_bigquery_workbook(executor_obj, input_data_size_in_memory)
             st.info(f"""You have about {executor_obj.total_cores_utilised} cores in your cluster and it is recommended to have each core assigned 2-4 partitions. When reading 
             {input_data_size_raw} from the DB, 
              set the partition count between {executor_obj.total_cores_utilised * 2} to {executor_obj.total_cores_utilised * 4} while reading. """)
