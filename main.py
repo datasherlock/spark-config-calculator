@@ -145,7 +145,7 @@ def main():
         # Select the type of source
         source_type = st.selectbox(
             "Select type of source",
-            ["-- Select Type --", "File", "Database"],
+            ["-- Select Type --", "File", "BigQuery"],
             on_change=set_clicked_true,
             key="select_source_type"
         )
