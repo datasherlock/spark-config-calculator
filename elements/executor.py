@@ -76,9 +76,9 @@ class SparkExecutorConfig(NodeConfig):
                     st.number_input("spark.executor.memoryOverheadFactor %", 0, 100, value=6,
                                     help="""6%-10% ideally. Allocate more as executor size increases. This is done as non-JVM tasks need more non-JVM heap space and such tasks commonly fail with "Memory Overhead Exceeded" errors.""") / 100)
             self.spark_memory_fraction = st.number_input("spark.memory.fraction", value=0.6,
-                                                         help="The default is 0.6 in Spark 3.x. Recommended to use the default")
+                                                         help="The default is 0.6 in Spark 3.x. Recommended to use the default", step=0.05, min_value=0.0, max_value=1.01)
             self.spark_memory_storage_fraction = st.number_input("spark.memory.storageFraction", value=0.5,
-                                                                 help="The default is 0.5 in Spark 3.x. Recommended to use the default")
+                                                                 help="The default is 0.5 in Spark 3.x. Recommended to use the default",  step=0.05, min_value=0.0, max_value=1.01)
             self.spark_offheap_memory = st.number_input("spark.memory.offHeap.size (in MB)", value=0,
                                                         help="The absolute amount of memory which can be used for off-heap allocation")
 

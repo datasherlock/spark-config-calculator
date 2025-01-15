@@ -611,6 +611,7 @@ def generate_file_sizes_from_log_normal(min_file_size, max_file_size, total_data
 
 def generate_file_sizes_from_equal_distribution(total_data_size, file_count):
     # Divide the total data size evenly among the file count
+    print(total_data_size)
     file_sizes = np.full(file_count, total_data_size / file_count)
     return file_sizes
 
@@ -638,6 +639,7 @@ Increase carefully beyond 512 MB only if your cluster is well-provisioned and th
 
     elif distribution == "Equal":
         file_sizes = generate_file_sizes_from_equal_distribution(input_data_size, input_data_file_count)
+        print(file_sizes[1])
     if st.button("Submit"):
         st.session_state.file_type_workbook = {"file_sizes": file_sizes, "max_partition_bytes": max_partition_bytes, "clicked": False}
         st.rerun()

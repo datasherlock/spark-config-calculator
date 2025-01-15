@@ -130,6 +130,32 @@ def main():
         input_data_size = convert_to_megabytes(input_data_size_raw)
 
         input_data_size_in_memory = input_data_size * (1 - disk_spill_sensitivity_factor)
+
+        tasks_to_core_ratio = st.slider("Tasks to Cores Ratio (1-4)",  1, 1, 4, help="Recommended to be between 2 and 4")
+
+        target_partition_size = input_data_size / (executor_obj.total_cores_utilised * tasks_to_core_ratio)
+        max_partition_size_mb = 1024 # Since recommended max partition size is 1GB
+
+        # Calculate additional executors required if the target partition size exceeds the threshold
+        if target_partition_size > max_partition_size_mb:
+            # Additional executors required to bring the partition size under the threshold
+            additional_executors = max(0, math.ceil(input_data_size / (max_partition_size_mb * tasks_to_core_ratio)/executor_obj.spark_executor_cores) - executor_obj.spark_num_executors)
+        else:
+            additional_executors = 0
+
+        additional_workers_required = math.ceil(additional_executors / executor_obj.num_executors_per_node)
+
+        print(f"""=== Partitions===
+                - You have a total of {executor_obj.total_cores_utilised} executor cores
+                - As a rule of thumb, to keep the CPU busy in scenarios where partitions are uneven, we should aim for tasks as many as 2-4 times the number of cores
+                - So, `target partition count` = {executor_obj.total_cores_utilised}*{tasks_to_core_ratio} = {executor_obj.total_cores_utilised * tasks_to_core_ratio} partitions
+                - The total volume is {input_data_size} MB
+                - So, `Target partition size` = {input_data_size} / {executor_obj.total_cores_utilised}*{tasks_to_core_ratio} = {target_partition_size} MB
+                - If this Target partition size calculated above is greater than 1 GB, it means that your cluster is underpowered and may need more cores
+                - Recommended executors to add = {additional_executors} executors
+                - Recommended workers to add = {additional_workers_required} workers to avoid queuing 
+                - If your sources are file objects, you can set `spark.sql.files.maxPartitionBytes` to somewhere close to {math.ceil(input_data_size / (executor_obj.total_cores_utilised * tasks_to_core_ratio))} MB
+        """)
         # Initialize session state variables if not already present
         if 'file_type_workbook' not in st.session_state:
             st.session_state['file_type_workbook'] = {
@@ -239,15 +265,18 @@ def main():
         except:
             exp_num_executors = executor_obj.spark_num_executors
             exp_spark_executor_memory = executor_obj.spark_onheap_memory
+        print(f"input_data_size_in_memory = {input_data_size_in_memory}")
+        print(f"exp_num_executors = {exp_num_executors}")
+        print(f"exp_spark_executor_memory = {exp_spark_executor_memory}")
 
         if math.ceil((input_data_size_in_memory / exp_num_executors) * complexity_factor * (
                 1 + executor_obj.spark_executor_memory_overhead_percent)) > exp_spark_executor_memory*executor_obj.spark_memory_fraction:
             st.warning(f"""
+            - Ideally, we should aim for the partitions to fit into the execution memory area of the executor. This is the Execution Memory + Storage Memory governed by `spark.memory.fraction`
             - You are working with insufficient cluster capacity and run the risk of poor performance because of high disk IO
             or job failures due to frequent OOMs. Your workloads requires approx {math.ceil((input_data_size_in_memory / exp_num_executors) * complexity_factor * (
                     1 + executor_obj.spark_executor_memory_overhead_percent)) / 1024:.2f}g per executor but your executor only has 
-            {exp_spark_executor_memory*executor_obj.spark_memory_fraction / 1024:.2f}g accounting for the spark.memory.fraction which is the portion
-            where the input data can be cached, persisted or stored in DFs.
+            {exp_spark_executor_memory*executor_obj.spark_memory_fraction / 1024:.2f}g which is the `spark.memory.fraction` where the partition can be cached, persisted or stored in DFs.
             - Also consider increasing the Spark Overhead memory if your executor size starts becoming bigger to avoid risk of OOM errors.
             """)
         else:
