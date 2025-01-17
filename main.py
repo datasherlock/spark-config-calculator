@@ -49,26 +49,33 @@ def main():
         executor_obj.configure_node()  # Configures node settings
         executor_obj.configure_executor()  # Configures executor settings
 
+        executor_obj.calculate_recommendations()
+        revised_executor_obj = copy.deepcopy(executor_obj)
+
     st.markdown("""---""")
 
     with middle_container:
         # Display the checkbox based on the capacity scheduler used
-        revise_executor_memory = st.checkbox(
-            "Tune spark.executor.memory?") if executor_obj.capacity_scheduler == "Default Resource Calculator" else None
+        revise_recommended_configurations = st.checkbox("Tune Recommended Configurations?")
 
-        if revise_executor_memory:
+        if revise_recommended_configurations:
+            revised_memory_column, revised_num_executors_column = st.columns([0.5, 0.5])
+            with revised_memory_column:
+                revised_spark_onheap_memory_raw = st.text_input("Revised spark.executor.memory", value=str(executor_obj.spark_onheap_memory) + 'm')
+                revised_spark_onheap_memory = convert_to_megabytes(revised_spark_onheap_memory_raw)
+            with revised_num_executors_column:
+                revised_spark_num_executors = int(st.number_input("Revised spark.num.executors", value=executor_obj.spark_max_num_executors))
 
-            revised_spark_onheap_memory = convert_to_megabytes(
-                st.text_input("Revised spark.executor.memory", value=str(executor_obj.spark_onheap_memory) + 'm'))
             revised, results = st.tabs(["Revised Configurations", "Recommended configurations"])
             # Calculate recommendations for original configuration
-            executor_obj.calculate_recommendations(results)
-            revised_executor_obj = copy.deepcopy(executor_obj)
+            #executor_obj.calculate_recommendations(results)
+            #revised_executor_obj = copy.deepcopy(executor_obj)
             revised_executor_obj.spark_onheap_memory = revised_spark_onheap_memory
+            revised_executor_obj.calculate_recommendations(custom_spark_num_executors=revised_spark_num_executors, revised=True)
         else:
             results, revised = st.tabs(["Recommended configurations", " "])
             # Calculate recommendations for original configuration
-            executor_obj.calculate_recommendations(results)
+            #executor_obj.calculate_recommendations(results)
 
         # Display original recommendations
         if executor_obj.df is not None:
@@ -86,7 +93,7 @@ def main():
                     job_submission_display_tabs(executor_obj.df, executor_obj.cluster_name, executor_obj.region)
 
         # Revised configuration
-        if revise_executor_memory:
+        if revise_recommended_configurations:
             # revised_executor_obj = copy.deepcopy(executor_obj)
 
             with revised:
@@ -96,7 +103,7 @@ def main():
                 # revised spark_onheap_memory
 
                 # Calculate recommendations for revised configuration
-                revised_executor_obj.calculate_recommendations(revised, revised=True)
+                #revised_executor_obj.calculate_recommendations(revised=True)
 
                 if revised_executor_obj.df is not None:
 
@@ -124,37 +131,68 @@ def main():
 
         disk_spill_sensitivity_factor = st.number_input(
             "What percentage of the input volume are you willing to spill to disk",
-            help="""You can start with 50% for very performance sensitive workloads and dial down up to 20% for
-                                                       general workloads""", min_value=0, max_value=100, value=50, step=10) / 100
+            help="""You can start with 0-10% for very performance sensitive workloads and tune upwards for general workloads""", min_value=0, max_value=100, value=10, step=10) / 100
 
         input_data_size = convert_to_megabytes(input_data_size_raw)
 
         input_data_size_in_memory = input_data_size * (1 - disk_spill_sensitivity_factor)
 
-        tasks_to_core_ratio = st.slider("Tasks to Cores Ratio (1-4)",  1, 1, 4, help="Recommended to be between 2 and 4")
+        tasks_to_core_ratio = st.slider("The Tasks/Partitions to Executor Cores Ratio you are aiming for",  1, 1, 4,
+                                        help="""
+                        - If there is no skewness between the partitions, then set this ratio to 1 so that there are exactly as many tasks as there are cores
+                        - If you expect skewness or you you have an over-provisioned cluster or there are other unknowns that may cause some partitions or tasks
+                        to finish earlier than others, then increase the ratio beyond 1.    
+                        - A higher ratio also means you can aim for smaller partitions which help in further balancing skewness at the cost of some scheduling overheads
+                        - **Optimal Ratio Range:** It is recommended to maintain a partition-to-core ratio between 2 and 4 for optimal performance. 
+                        Ratios outside this range can lead to potential performance issues:
+                        - **Ratio Below 2:** A ratio below 2 may indicate that there are too few partitions relative to the available cores. 
+                        This can result in under-utilization of the cluster's resources, causing tasks to complete more slowly due to insufficient parallelism.
+                        - **Ratio Above 4:** A ratio above 4 suggests there are too many partitions relative to the available cores. 
+                        This could lead to excessive task scheduling overhead, increased I/O operations, and inefficient resource utilization.
+                        
+                        | **Metric**                | **2 Tasks per Core**             | **>2 and <4 Tasks per Core**             |
+                        |---------------------------|----------------------------------|----------------------------------|
+                        | **Parallelism**            | Moderate parallelism, fewer tasks | Higher parallelism, more tasks   |
+                        | **Task Size**              | Larger tasks, fewer partitions   | Smaller tasks, more partitions   |
+                        | **Scheduling Overhead**    | Lower                           | Higher                          |
+                        | **Fault Tolerance**        | Fewer tasks to retry if one fails | More granular recovery           |
+                        | **Load Balancing**         | Moderate                        | Better for uneven workloads      |
+                        | **Resource Utilization**   | Efficient for CPU-heavy jobs     | Better for IO-bound jobs         |
+""")
 
-        target_partition_size = input_data_size / (executor_obj.total_cores_utilised * tasks_to_core_ratio)
+        target_partition_size = input_data_size / (revised_executor_obj.total_cores_utilised * tasks_to_core_ratio)
         max_partition_size_mb = 1024 # Since recommended max partition size is 1GB
 
         # Calculate additional executors required if the target partition size exceeds the threshold
         if target_partition_size > max_partition_size_mb:
             # Additional executors required to bring the partition size under the threshold
-            additional_executors = max(0, math.ceil(input_data_size / (max_partition_size_mb * tasks_to_core_ratio)/executor_obj.spark_executor_cores) - executor_obj.spark_num_executors)
+            additional_executors = max(0, math.ceil(input_data_size / (max_partition_size_mb * tasks_to_core_ratio)/revised_executor_obj.spark_executor_cores) - revised_executor_obj.spark_max_num_executors)
         else:
             additional_executors = 0
 
-        additional_workers_required = math.ceil(additional_executors / executor_obj.num_executors_per_node)
+        additional_workers_required = math.ceil(additional_executors / revised_executor_obj.num_executors_per_node)
 
-        print(f"""=== Partitions===
-                - You have a total of {executor_obj.total_cores_utilised} executor cores
+        recommended_executor_memory = target_partition_size*revised_executor_obj.spark_executor_cores / \
+                                      (revised_executor_obj.spark_memory_fraction*(1 - revised_executor_obj.spark_executor_memory_overhead_percent))
+        print(revised_executor_obj.spark_executor_memory_overhead_percent)
+
+
+        st.info(f"""Recommended Executor Memory = {round(recommended_executor_memory,2)}m""")
+
+
+
+        with st.expander("Expand to understand your partitions better"):
+            st.info(f"""
+                - The configurations allow you to have a maximum of {revised_executor_obj.spark_max_num_executors} executors without queuing
+                - Which gives you a maximum total of {revised_executor_obj.total_cores_utilised} executor cores
                 - As a rule of thumb, to keep the CPU busy in scenarios where partitions are uneven, we should aim for tasks as many as 2-4 times the number of cores
-                - So, `target partition count` = {executor_obj.total_cores_utilised}*{tasks_to_core_ratio} = {executor_obj.total_cores_utilised * tasks_to_core_ratio} partitions
+                - So, `target partition count` = {revised_executor_obj.total_cores_utilised}*{tasks_to_core_ratio} = {revised_executor_obj.total_cores_utilised * tasks_to_core_ratio} partitions
                 - The total volume is {input_data_size} MB
-                - So, `Target partition size` = {input_data_size} / {executor_obj.total_cores_utilised}*{tasks_to_core_ratio} = {target_partition_size} MB
-                - If this Target partition size calculated above is greater than 1 GB, it means that your cluster is underpowered and may need more cores
+                - So, `Recommended target partition size` = {input_data_size} / {revised_executor_obj.total_cores_utilised} / {tasks_to_core_ratio} = {target_partition_size} MB
+                - If the Recommended Target partition size calculated above is greater than 1 GB, it means that your cluster is underpowered and may need more cores
                 - Recommended executors to add = {additional_executors} executors
                 - Recommended workers to add = {additional_workers_required} workers to avoid queuing 
-                - If your sources are file objects, you can set `spark.sql.files.maxPartitionBytes` to somewhere close to {math.ceil(input_data_size / (executor_obj.total_cores_utilised * tasks_to_core_ratio))} MB
+                - If your sources are file objects, you can set `spark.sql.files.maxPartitionBytes` to somewhere close to {math.ceil(input_data_size / (revised_executor_obj.total_cores_utilised * tasks_to_core_ratio))} MB
         """)
         # Initialize session state variables if not already present
         if 'file_type_workbook' not in st.session_state:
@@ -226,12 +264,6 @@ def main():
 
             with st.expander("Click here to read more"):
                 st.info(f"""
-                        - **Optimal Ratio Range:** It is recommended to maintain a partition-to-core ratio between 2 and 4 for optimal performance. 
-                        Ratios outside this range can lead to potential performance issues:
-                        - **Ratio Below 2:** A ratio below 2 may indicate that there are too few partitions relative to the available cores. 
-                        This can result in under-utilization of the cluster's resources, causing tasks to complete more slowly due to insufficient parallelism.
-                        - **Ratio Above 4:** A ratio above 4 suggests there are too many partitions relative to the available cores. 
-                        This could lead to excessive task scheduling overhead, increased I/O operations, and inefficient resource utilization.
                         - With an executor memory of {executor_obj.spark_onheap_memory}m and a memory fraction of {executor_obj.spark_memory_fraction}, the maximum
                         volume that partitions can fit into is {(executor_obj.spark_memory_fraction * executor_obj.spark_onheap_memory)}m.
                         But since each executor has {executor_obj.spark_executor_cores} cores, each core will be assigned one partition or task. Therefore, the maximum size of
@@ -259,12 +291,13 @@ def main():
         complexity_factor = if_join_factor + if_cache_factor + if_others_factor + 1
 
         try:
-            exp_num_executors = revised_executor_obj.spark_num_executors if revise_executor_memory else executor_obj.spark_num_executors
-            exp_spark_executor_memory = revised_executor_obj.spark_onheap_memory if revise_executor_memory else executor_obj.spark_onheap_memory
+            exp_num_executors = revised_executor_obj.spark_max_num_executors if revise_recommended_configurations else executor_obj.spark_max_num_executors
+            exp_spark_executor_memory = revised_executor_obj.spark_onheap_memory if revise_recommended_configurations else executor_obj.spark_onheap_memory
 
         except:
-            exp_num_executors = executor_obj.spark_num_executors
+            exp_num_executors = executor_obj.spark_max_num_executors
             exp_spark_executor_memory = executor_obj.spark_onheap_memory
+
         print(f"input_data_size_in_memory = {input_data_size_in_memory}")
         print(f"exp_num_executors = {exp_num_executors}")
         print(f"exp_spark_executor_memory = {exp_spark_executor_memory}")
@@ -298,6 +331,9 @@ def main():
                 executor_obj.memory_breakdown_guidance()
 
     set_footer()
+
+
+
 
 
 if __name__ == "__main__":

@@ -47,6 +47,7 @@ class SparkExecutorConfig(NodeConfig):
         self.spark_dynamicallocation_enabled = None
         self.num_executors_per_node = None
         self.spark_onheap_memory = None
+        self.spark_max_num_executors = None
         self.spark_num_executors = None
 
         # Attributes to store recommendation results
@@ -104,8 +105,8 @@ class SparkExecutorConfig(NodeConfig):
                                                            self.spark_offheap_memory, self.num_executors_per_node,
                                                            self.yarn_scheduler_minimum_allocation_mb)
 
-            self.spark_num_executors = max(0,
-                                           self.num_executors_per_node * self.num_workers) if self.spark_submit_deploy_mode == "client" else max(
+            self.spark_max_num_executors = max(0,
+                                               self.num_executors_per_node * self.num_workers) if self.spark_submit_deploy_mode == "client" else max(
                 0, self.num_executors_per_node * self.num_workers) - 1
 
     def solve_equation(self, yarn_memory_mb, spark_executor_memory_overhead_percent, spark_offheap_memory,
@@ -130,58 +131,56 @@ class SparkExecutorConfig(NodeConfig):
 
         return int(spark_onheap_memory)
 
-    def calculate_recommendations(self, results, revised=False):
-        with results:
-            spark_executor_memory = self.spark_onheap_memory
+    def calculate_recommendations(self, custom_spark_num_executors: int=-1, revised=False):
+        spark_executor_memory = self.spark_onheap_memory
 
-            if revised and self.capacity_scheduler == "Default Resource Calculator":
-                spark_executor_memory = self.spark_onheap_memory
-
-            total_container_size_mb = math.ceil(
-                (self.spark_offheap_memory + max(384,
-                                                 self.spark_executor_memory_overhead_percent * spark_executor_memory) +
-                 spark_executor_memory) / self.yarn_scheduler_minimum_allocation_mb) * self.yarn_scheduler_minimum_allocation_mb
-
-            num_executors_per_node_memory = math.floor(self.yarn_memory_mb / total_container_size_mb)
-            self.spark_num_executors = max(0,
+        total_container_size_mb = math.ceil(
+            (self.spark_offheap_memory + max(384,
+                                             self.spark_executor_memory_overhead_percent * spark_executor_memory) +
+             spark_executor_memory) / self.yarn_scheduler_minimum_allocation_mb) * self.yarn_scheduler_minimum_allocation_mb
+        num_executors_per_node_memory = math.floor(self.yarn_memory_mb / total_container_size_mb)
+        self.spark_max_num_executors = max(0,
                                            num_executors_per_node_memory * self.num_workers) if self.spark_submit_deploy_mode == "client" else max(
-                0, num_executors_per_node_memory * self.num_workers) - 1
+            0, num_executors_per_node_memory * self.num_workers) - 1
 
-            if self.spark_num_executors > 0:
-                if math.floor(self.yarn_memory_mb % total_container_size_mb) > 0:
-                    st.warning(
-                        f"{math.floor(self.yarn_memory_mb % total_container_size_mb)}  MiB will be unused per node resulting in inefficient utilisation")
+        print(f"type = {type(custom_spark_num_executors)}")
 
-                self.df = create_recommendations_matrix(
-                    self.spark_executor_cores,
-                    self.spark_executor_memory_overhead_percent,
-                    self.spark_memory_fraction,
-                    self.spark_memory_storage_fraction,
-                    self.spark_offheap_memory,
-                    self.spark_submit_deploy_mode,
-                    spark_executor_memory,
-                    self.spark_num_executors,
-                    self.spark_dynamicallocation_enabled
-                )
+        self.spark_num_executors = self.spark_max_num_executors if custom_spark_num_executors<0 else custom_spark_num_executors
 
-                self.storage_memory = round(
-                    (spark_executor_memory - 300) * self.spark_memory_storage_fraction * self.spark_memory_fraction,
-                    2)
-                self.execution_memory = round(
-                    (spark_executor_memory - 300) * self.spark_memory_fraction * (
-                            1 - self.spark_memory_storage_fraction), 2)
-                self.user_memory = round(
-                    spark_executor_memory - (self.storage_memory + self.execution_memory) - 300, 2)
-
-                self.total_memory_utilised = round(total_container_size_mb * self.spark_num_executors, 2)
-                self.total_cores_utilised = self.spark_executor_cores * self.spark_num_executors
-
-            else:
+        if self.spark_max_num_executors > 0:
+            if math.floor(self.yarn_memory_mb % total_container_size_mb) > 0:
                 st.warning(
-                    "No executors can be allocated with the current configurations. Please tune the parameters")
-                return
+                    f"{math.floor(self.yarn_memory_mb % total_container_size_mb)}  MiB will be unused per node resulting in inefficient utilisation")
 
-            self.total_physical_cores = (self.cores_per_node - 1) * self.num_workers if self.reserve_core == "Yes" else self.cores_per_node * self.num_workers
+            self.df = create_recommendations_matrix(
+                self.spark_executor_cores,
+                self.spark_executor_memory_overhead_percent,
+                self.spark_memory_fraction,
+                self.spark_memory_storage_fraction,
+                self.spark_offheap_memory,
+                self.spark_submit_deploy_mode,
+                spark_executor_memory,
+                self.spark_num_executors,
+                self.spark_dynamicallocation_enabled
+            )
+
+            self.storage_memory = round(
+                (spark_executor_memory - 300) * self.spark_memory_storage_fraction * self.spark_memory_fraction,
+                2)
+            self.execution_memory = round(
+                (spark_executor_memory - 300) * self.spark_memory_fraction * (
+                        1 - self.spark_memory_storage_fraction), 2)
+            self.user_memory = round(
+                spark_executor_memory - (self.storage_memory + self.execution_memory) - 300, 2)
+            self.total_memory_utilised = round(total_container_size_mb * self.spark_num_executors, 2)
+            self.total_cores_utilised = self.spark_executor_cores * self.spark_num_executors
+
+        else:
+            st.warning(
+                "No executors can be allocated with the current configurations. Please tune the parameters")
+            return
+
+        self.total_physical_cores = (self.cores_per_node - 1) * self.num_workers if self.reserve_core == "Yes" else self.cores_per_node * self.num_workers
 
     @st.dialog("On-heap memory breakdown")
     def memory_breakdown_guidance(self):

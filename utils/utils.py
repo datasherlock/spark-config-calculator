@@ -681,3 +681,6 @@ def db_bigquery_workbook(executor_obj, input_data_size):
             "clicked": False
         }
         st.rerun()
+
+def get_latest_object(executor_obj, revised_executor_obj, revise_executor_memory):
+    return revised_executor_obj if revise_executor_memory else executor_obj
