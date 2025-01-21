@@ -34,6 +34,33 @@ import matplotlib.pyplot as plt
 
 
 class SparkExecutorConfig(NodeConfig):
+    """
+     Configures and calculates Spark executor settings, providing recommendations
+    for optimal configurations based on cluster resources and workload characteristics.
+
+    Inherits node-level configurations from `NodeConfig`.
+
+    Attributes:
+        spark_executor_cores (int): Number of cores per executor.
+        spark_executor_memory_overhead_percent (float): Executor memory overhead as a percentage.
+        spark_memory_fraction (float): Fraction of memory allocated for execution and storage.
+        spark_memory_storage_fraction (float): Fraction of memory allocated for storage.
+        spark_offheap_memory (int): Off-heap memory size in MB.
+        spark_submit_deploy_mode (str): Spark deploy mode ('client' or 'cluster').
+        spark_dynamicallocation_enabled (str): Whether dynamic allocation is enabled ('true' or 'false').
+        num_executors_per_node (int): Number of executors per node.
+        spark_onheap_memory (int): On-heap memory size in MB.
+        spark_max_num_executors (int): Maximum number of executors across all workers
+        spark_num_executors (int): Number of executors across all workers
+        storage_memory (float): Calculated storage memory.
+        execution_memory (float): Calculated execution memory.
+        user_memory (float): Calculated user memory.
+        total_memory_utilised (float): Total memory utilized. total_container_size_mb * spark_num_executors and therefore includes
+        the total container size in the calculation and not just the on-heap executor memory
+        total_cores_utilised (int): Total cores utilized.
+        total_physical_cores (int): Total physical cores.
+        df (pd.DataFrame): DataFrame containing recommended Spark configurations.
+    """
     def __init__(self, cluster, node, executor):
         super().__init__(cluster, node)
         self.executor = executor
@@ -98,8 +125,15 @@ class SparkExecutorConfig(NodeConfig):
                                                                 options=["true", "false"])
 
             num_executors_per_node_cores = self.yarn_cpu_vcores / self.spark_executor_cores
-            self.num_executors_per_node = math.floor(num_executors_per_node_cores)
+            num_executors_per_node_memory = self.yarn_memory_mb / (self.spark_executor_cores*(self.spark_offheap_memory + max(384,
+                                             self.spark_executor_memory_overhead_percent * 1024) + 1024))
 
+            if self.capacity_scheduler == "Default Resource Calculator":
+                self.num_executors_per_node = math.floor(num_executors_per_node_memory)
+            else:
+                self.num_executors_per_node = math.floor(num_executors_per_node_cores)
+
+            # Calculate on-heap memory
             self.spark_onheap_memory = self.solve_equation(self.yarn_memory_mb,
                                                            self.spark_executor_memory_overhead_percent,
                                                            self.spark_offheap_memory, self.num_executors_per_node,
@@ -115,7 +149,6 @@ class SparkExecutorConfig(NodeConfig):
 
         try:
             memory_per_container_mb = yarn_memory_mb / num_executors_per_node  # x / y
-
             equation = lambda z: z - math.floor(
                 (memory_per_container_mb -
                  spark_offheap_memory -
@@ -143,7 +176,7 @@ class SparkExecutorConfig(NodeConfig):
                                            num_executors_per_node_memory * self.num_workers) if self.spark_submit_deploy_mode == "client" else max(
             0, num_executors_per_node_memory * self.num_workers) - 1
 
-        print(f"type = {type(custom_spark_num_executors)}")
+
 
         self.spark_num_executors = self.spark_max_num_executors if custom_spark_num_executors<0 else custom_spark_num_executors
 

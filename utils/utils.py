@@ -24,7 +24,6 @@
 # SOFTWARE.
 
 
-
 import math
 import streamlit as st
 import pandas as pd
@@ -33,6 +32,18 @@ import numpy as np
 
 
 def convert_to_megabytes(size_str):
+    """Converts a size string with unit (k, m, g, t, p) to megabytes.
+
+        Args:
+            size_str (str): The size string with unit (e.g., "10g", "2048m").
+
+        Returns:
+            float: The size in megabytes.
+
+        Raises:
+            SystemExit: If the input size string format is invalid.
+        """
+
     if size_str[-1].lower() == 'k':
         multiplier = 1024  # kilobytes
     elif size_str[-1].lower() == 'm':
@@ -203,7 +214,7 @@ def create_recommendations_matrix(spark_executor_cores, spark_executor_memory_ov
                                   spark_memory_storage_fraction, spark_offheap_memory, spark_submit_deploy_mode,
                                   spark_executor_memory, num_executors, spark_dynamicallocation_enabled):
     if spark_dynamicallocation_enabled == "true":
-        executor_string = [f"spark.dynamicAllocation.initialExecutors={num_executors}",
+        executor_string = [f"spark.dynamicAllocation.maxExecutors={num_executors}",
                            "spark.dynamicAllocation.enabled=true"]
         executor_explanation = [f"Initial number of executors to run if dynamic allocation is enabled.", \
                                 f"Whether to use dynamic resource allocation, which scales the number of executors registered with this application up and down based on the workload."]
@@ -565,6 +576,7 @@ def calculate_executor_size():
     - Monitor your Spark job's performance and adjust memory allocation if you encounter issues like out-of-memory errors or excessive garbage collection.
     """)
 
+
 @st.dialog("Detailed Explanation")
 def workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size):
     st.markdown(f"""
@@ -588,6 +600,7 @@ def workload_details_explanation(complexity_factor, executor_obj, exp_num_execut
            - This means you could optimize for up to **{exp_num_executors * executor_obj.spark_executor_cores * 4} partitions**, depending on CPU utilization.
            - Multiple partitions per core help ensure that each core remains busy, reducing idle time and improving overall resource utilization.
         """)
+
 
 # Helper to generate file sizes from log-normal and scale them to fit total volume
 def generate_file_sizes_from_log_normal(min_file_size, max_file_size, total_data_size, file_count):
@@ -615,16 +628,20 @@ def generate_file_sizes_from_equal_distribution(total_data_size, file_count):
     file_sizes = np.full(file_count, total_data_size / file_count)
     return file_sizes
 
+
 @st.dialog("Workbook")
-def file_type_workbook(executor_obj, input_data_size):
-    input_data_file_count = st.number_input("""How many files is the source data split into? """, step=1, value=1,
-                                            min_value=1)
+def file_type_workbook():
+    input_data_size_raw = st.text_input("What is the total size of the data you are going to process?", value='1t',
+                                    help='e.g. 2048m, 2g, 1t, 1p', key="file_type_workbook")
+    input_data_size = convert_to_megabytes(input_data_size_raw)
+    input_data_file_count = st.number_input("""How many files is the source data split into? """, step=1, value=10,
+                                            min_value=1, max_value=20)
     max_partition_bytes = st.number_input("What is the the value of `spark.sql.files.maxPartitionBytes`?",
                                           value=134217728, min_value=1, step=134217728,
                                           help="""This value should be in Bytes. Default is 134217728 (128 MB). 128 MB is a good starting point.
 256 MB to 512 MB is generally recommended for larger datasets or more powerful clusters.
 Increase carefully beyond 512 MB only if your cluster is well-provisioned and the job is large and complex.""")
-    st.info(f"""That's {max_partition_bytes/1048576} MB """)
+    st.info(f"""That's {max_partition_bytes / 1048576} MB """)
     distribution = st.radio("Select distribution of file sizes", options=["Normal", "Equal"], horizontal=True)
     if distribution == "Normal":
         # Input min and max file sizes
@@ -639,10 +656,34 @@ Increase carefully beyond 512 MB only if your cluster is well-provisioned and th
 
     elif distribution == "Equal":
         file_sizes = generate_file_sizes_from_equal_distribution(input_data_size, input_data_file_count)
-        print(file_sizes[1])
-    if st.button("Submit"):
-        st.session_state.file_type_workbook = {"file_sizes": file_sizes, "max_partition_bytes": max_partition_bytes, "clicked": False}
-        st.rerun()
+
+    # Calculate the safe partition size based on memory fraction
+    # safe_partition_size = (executor_obj.spark_memory_fraction * executor_obj.spark_onheap_memory * 1024 * 1024) / executor_obj.spark_executor_cores
+
+    #if max_partition_bytes > safe_partition_size:
+    #    st.warning(
+    #        f"""The value of `spark.sql.files.maxPartitionBytes` is higher than the safe partition size of {safe_partition_size} bytes. Please reduce the value""")
+
+    # Determine the final partition size considering both max_partition_bytes and executor memory
+    # final_max_partition_size = min(max_partition_bytes, safe_partition_size) / 1024 / 1024
+
+    # Calculate the number of partitions per file
+    partitions_per_file = [math.ceil(file_size / (max_partition_bytes/1024/1024)) for file_size in file_sizes]
+    num_partitions_for_read = sum(partitions_per_file)
+
+    file_sizes_delim_list = [f"{round(file_size,2)} MB" for file_size in file_sizes]
+
+    st.info(f"""
+            - Partitions per file is calculated as  
+            `ceil(file_size / spark.sql.files.maxPartitionBytes)`
+            - From the below distribution, the generated sample will have {num_partitions_for_read} partitions
+        """)
+    st.table({
+        "File": [idx + 1 for idx in range(input_data_file_count)],
+        "File Size": file_sizes_delim_list,
+        "Number of partitions": partitions_per_file
+    })
+
 
 
 @st.dialog("Database Source")
@@ -654,20 +695,22 @@ def db_bigquery_workbook(executor_obj, input_data_size):
 
     min_parallelism_based_on_cores = 3 * executor_obj.total_cores_utilised
 
-    minimum_parallelism = st.number_input("What's the `preferredMinParallelism` you want Spark to use to read the data from BQ?",
-                                          help = "The preferred minimal number of partitions to split the data into. "
-                                                 "Actual number may be less if BigQuery deems the data small enough. "
-                                                 "If there are not enough executors to schedule a reader per partition, some partitions may be empty."
-                                                "Defaults to the smallest of 3 times the application's default parallelism and maxParallelism.",
-                                          value=min_parallelism_based_on_cores,
-                                          min_value=1)
+    minimum_parallelism = st.number_input(
+        "What's the `preferredMinParallelism` you want Spark to use to read the data from BQ?",
+        help="The preferred minimal number of partitions to split the data into. "
+             "Actual number may be less if BigQuery deems the data small enough. "
+             "If there are not enough executors to schedule a reader per partition, some partitions may be empty."
+             "Defaults to the smallest of 3 times the application's default parallelism and maxParallelism.",
+        value=min_parallelism_based_on_cores,
+        min_value=1)
 
     # Input for parallelism or read parallelism
-    maximum_parallelism = st.number_input("What is the `maxParallelism` set to in the spark-bq connector configuration?",
-                                  help="""The default is the larger of preferredMinParallelism or 20,000 as per https://github.com/GoogleCloudDataproc/spark-bigquery-connector?tab=readme-ov-file#properties""", step=1,
-                                  value=max(minimum_parallelism,20000),
-                                  min_value=minimum_parallelism)
-
+    maximum_parallelism = st.number_input(
+        "What is the `maxParallelism` set to in the spark-bq connector configuration?",
+        help="""The default is the larger of preferredMinParallelism or 20,000 as per https://github.com/GoogleCloudDataproc/spark-bigquery-connector?tab=readme-ov-file#properties""",
+        step=1,
+        value=max(minimum_parallelism, 20000),
+        min_value=minimum_parallelism)
 
     num_spark_partitions = min(minimum_parallelism, maximum_parallelism)
 
@@ -682,5 +725,70 @@ def db_bigquery_workbook(executor_obj, input_data_size):
         }
         st.rerun()
 
+
 def get_latest_object(executor_obj, revised_executor_obj, revise_executor_memory):
     return revised_executor_obj if revise_executor_memory else executor_obj
+
+
+def configure_workload():
+    input_data_size_raw = st.text_input("What is the total size of the data you are going to process?", value='1t',
+                                        help='e.g. 2048m, 2g, 1t, 1p')
+
+    # disk_spill_sensitivity_factor = st.number_input(
+    #     "What percentage of the input volume are you willing to spill to disk",
+    #     help="""You can start with 0-10% for very performance sensitive workloads and tune upwards for general workloads""",
+    #     min_value=0, max_value=100, value=10, step=10) / 100
+
+    expected_partition_size = st.number_input("What is your expected partition/task size?",
+                                              value=134217728, min_value=1, step=134217728,
+                                              help="""
+                                              - 128 MB is a good starting point. 
+                                              - 256 MB to 512 MB is generally recommended for larger datasets or more powerful clusters.
+                                              - Increase carefully beyond 512 MB only if your cluster is well-provisioned and the job is large and complex. 
+                                              - Exceeding 1GB is not a good idea since it means you are overburdening executors and reducing parallelism
+                                              - For file sources, the block or partition sizes can be controlled using `spark.sql.files.maxPartitionBytes`
+                                              """) / 1024
+
+    expected_partition_size = convert_to_megabytes(str(expected_partition_size) + 'k')
+    input_data_size = convert_to_megabytes(input_data_size_raw)
+
+    if st.button("Learn About Partitioning With File Sources"):
+        file_type_workbook()
+
+    # input_data_size_in_memory = input_data_size * (1 - disk_spill_sensitivity_factor)
+
+    tasks_to_core_ratio = st.slider("The Tasks/Partitions to Executor Cores Ratio you are aiming for", 1, 1, 4,
+                                    help="""
+                            - If there is no skewness between the partitions, then set this ratio to 1 so that there are exactly as many tasks as there are cores
+                            - If you expect skewness or you you have an over-provisioned cluster or there are other unknowns that may cause some partitions or tasks
+                            to finish earlier than others, then increase the ratio beyond 1.    
+                            - A higher ratio also means you can aim for smaller partitions which help in further balancing skewness at the cost of some scheduling overheads
+                            - **Optimal Ratio Range:** It is recommended to maintain a partition-to-core ratio between 2 and 4 for optimal performance. 
+                            Ratios outside this range can lead to potential performance issues:
+                            - **Ratio Below 2:** A ratio below 2 may indicate that there are too few partitions relative to the available cores. 
+                            This can result in under-utilization of the cluster's resources, causing tasks to complete more slowly due to insufficient parallelism.
+                            - **Ratio Above 4:** A ratio above 4 suggests there are too many partitions relative to the available cores. 
+                            This could lead to excessive task scheduling overhead, increased I/O operations, and inefficient resource utilization.
+
+                            | **Metric**                | **2 Tasks per Core**             | **>2 and <4 Tasks per Core**             |
+                            |---------------------------|----------------------------------|----------------------------------|
+                            | **Parallelism**            | Moderate parallelism, fewer tasks | Higher parallelism, more tasks   |
+                            | **Task Size**              | Larger tasks, fewer partitions   | Smaller tasks, more partitions   |
+                            | **Scheduling Overhead**    | Lower                           | Higher                          |
+                            | **Fault Tolerance**        | Fewer tasks to retry if one fails | More granular recovery           |
+                            | **Load Balancing**         | Moderate                        | Better for uneven workloads      |
+                            | **Resource Utilization**   | Efficient for CPU-heavy jobs     | Better for IO-bound jobs         |
+    """)
+
+    if_joins = st.radio("Do you have any complex joins or aggregations that result in shuffling?",
+                        options=["Yes", "No"])
+    if_cache = st.radio("Are you caching or persisting data?", options=["Yes", "No"])
+    if_others = st.radio("Does your job have multiple reshuffling operations or is very complex overall?",
+                         options=["Yes", "No"])
+
+    if_join_factor = 1.2 if if_joins == "Yes" else 0
+    if_cache_factor = 0.4 if if_cache == "Yes" else 0
+    if_others_factor = 0.4 if if_others == "Yes" else 0
+    complexity_factor = if_join_factor + if_cache_factor + if_others_factor + 1
+
+    return input_data_size, tasks_to_core_ratio, complexity_factor, expected_partition_size
