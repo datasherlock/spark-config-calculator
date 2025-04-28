@@ -60,12 +60,15 @@ def main():
         revise_recommended_configurations = st.checkbox("Tune Recommended Configurations?")
 
         if revise_recommended_configurations:
-            revised_memory_column, revised_num_executors_column = st.columns([0.5, 0.5])
+            revised_memory_column, revised_num_executors_column = st.columns([0.5,0.5])
             with revised_memory_column:
                 revised_spark_onheap_memory_raw = st.text_input("Revised spark.executor.memory", value=str(executor_obj.spark_onheap_memory) + 'm')
                 revised_spark_onheap_memory = convert_to_megabytes(revised_spark_onheap_memory_raw)
             with revised_num_executors_column:
                 revised_spark_num_executors = int(st.number_input("Revised spark.num.executors", value=executor_obj.spark_max_num_executors))
+            submit_revisions = st.button("Revise Configurations")
+            if submit_revisions:
+                revised_executor_obj.calculate_recommendations(custom_spark_num_executors=revised_spark_num_executors, revised=True)
 
             revised, results = st.tabs(["Optimised/Revised Configurations", "Maxed Out configurations"])
             # Calculate recommendations for original configuration
@@ -73,6 +76,7 @@ def main():
             #revised_executor_obj = copy.deepcopy(executor_obj)
             revised_executor_obj.spark_onheap_memory = revised_spark_onheap_memory
             revised_executor_obj.calculate_recommendations(custom_spark_num_executors=revised_spark_num_executors, revised=True)
+
         else:
             results, revised = st.tabs(["Maxed Out configurations", " "])
             # Calculate recommendations for original configuration
