@@ -2,3 +2,10 @@
 /flagged
 /sparkconf
 /*pycache*
+.idea/workspace.xml
+elements/__pycache__/__init__.cpython-313.pyc
+elements/__pycache__/cluster.cpython-313.pyc
+elements/__pycache__/executor.cpython-313.pyc
+elements/__pycache__/node.cpython-313.pyc
+utils/__pycache__/__init__.cpython-313.pyc
+utils/__pycache__/utils.cpython-313.pyc
