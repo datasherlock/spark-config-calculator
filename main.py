@@ -26,6 +26,7 @@
 
 from elements.executor import SparkExecutorConfig
 from utils.utils import *
+import elements.visualizations as viz
 import streamlit as st
 import math
 import copy
@@ -124,7 +125,7 @@ def main():
                                                     revised_executor_obj.region)
 
     with (right_container):
-        st.subheader("Detailed Optimization Notes")
+        st.subheader("Workload Optimization Notes")
 
         partition_size_based_on_cores = input_data_size / (revised_executor_obj.total_cores_utilised * tasks_to_core_ratio)
         total_num_partitions_based_on_cores = input_data_size / partition_size_based_on_cores
@@ -145,7 +146,32 @@ def main():
 
         recommended_executor_memory = math.ceil((((expected_partition_size*executor_obj.spark_executor_cores)*(1-disk_spill_sensitivity_factor) / executor_obj.spark_memory_fraction) + 300) / 1024)
         
+        #st.markdown("### Memory Analysis")
+        
+        # Calculate memory components for visualization
+        # We need to recalculate these based on the recommended/revised values to show the breakdown clearly
+        # Assuming recommended_executor_memory is the target total on-heap
+        
+        # Recalculating based on the logic in executor.py for display purposes
+        # Note: These are maximizing estimates for the chart
+        #rec_onheap_mb = recommended_executor_memory * 1024
+        ##rec_reserved = 300
+        #rec_usable = rec_onheap_mb - rec_reserved
+        #rec_storage = rec_usable * executor_obj.spark_memory_fraction * executor_obj.spark_memory_storage_fraction
+        #rec_execution = rec_usable * executor_obj.spark_memory_fraction * (1 - executor_obj.spark_memory_storage_fraction)
+        #rec_user = rec_usable * (1 - executor_obj.spark_memory_fraction)
+        
+        
+        #st.markdown("### Memory Breakdown")
+        #st.plotly_chart(viz.visualize_memory_breakdown(rec_storage, rec_execution, rec_user, rec_reserved), use_container_width=True)
+
         with st.expander(f"""Recommended Executor Memory = {round(recommended_executor_memory,2)}g"""):
+            st.plotly_chart(viz.visualize_memory_recommendation_story(
+                expected_partition_size, 
+                executor_obj.spark_executor_cores, 
+                disk_spill_sensitivity_factor, 
+                executor_obj.spark_memory_fraction
+            ), use_container_width=True)
             st.info(f"""
                     - Each partition is expected to be {expected_partition_size} MB large and each executor has {executor_obj.spark_executor_cores} cores
                     - Therefore, each executor must be at least {expected_partition_size}*{executor_obj.spark_executor_cores} MB large = {expected_partition_size*executor_obj.spark_executor_cores} MB
@@ -156,8 +182,10 @@ def main():
                     - So the total `spark.executor.memory` = {math.ceil((expected_partition_size*executor_obj.spark_executor_cores)*(1-disk_spill_sensitivity_factor)/executor_obj.spark_memory_fraction) + 300} MB
                     - Rounding to the nearest GB: spark.executor.memory = {recommended_executor_memory} GB
 """)
-
+        
+        partition_core_ratio = total_num_partitions_based_on_cores / executor_obj.total_cores_utilised
         with st.expander("Expand to understand your partitions better"):
+            st.plotly_chart(viz.visualize_partition_core_ratio(partition_core_ratio), use_container_width=True)
             st.info(f"""
                 - The configurations allow you to have a maximum of {revised_executor_obj.spark_max_num_executors} executors without queuing
                 - Which gives you a maximum total of {revised_executor_obj.total_cores_utilised} executor cores
@@ -176,11 +204,14 @@ def main():
         # file_sizes, max_partition_bytes = file_type_workbook(executor_obj, input_data_size)
 
 
-        partition_core_ratio = total_num_partitions_based_on_cores / executor_obj.total_cores_utilised
+        
 
         recommended_node_count_range = math.ceil((total_num_partitions_based_on_cores / 4)) - executor_obj.total_cores_utilised
         # print(recommended_node_count_range)
         recommended_node_count = recommended_node_count_range
+        
+        # st.markdown("### Partition Optimization")
+        
 
         if partition_core_ratio < 2 or partition_core_ratio > 4:
             st.warning(
@@ -220,14 +251,20 @@ def main():
             exp_spark_executor_memory = executor_obj.spark_onheap_memory
 
 
+        required_capacity_gb = math.ceil((input_data_size / exp_num_executors) * complexity_factor * (
+                1 + executor_obj.spark_executor_memory_overhead_percent)) / 1024
+        available_capacity_gb = (exp_spark_executor_memory * executor_obj.spark_memory_fraction) / 1024
+        
+        st.markdown("### Capacity Analysis")
+        st.plotly_chart(viz.visualize_cluster_capacity(required_capacity_gb, available_capacity_gb), use_container_width=True)
+
         if math.ceil((input_data_size / exp_num_executors) * complexity_factor * (
                 1 + executor_obj.spark_executor_memory_overhead_percent)) > exp_spark_executor_memory*executor_obj.spark_memory_fraction:
             st.warning(f"""
             - Ideally, we should aim for the partitions to fit into the execution memory area of the executor. This is the Execution Memory + Storage Memory governed by `spark.memory.fraction`
             - You are working with insufficient cluster capacity and run the risk of poor performance because of high disk IO
-            or job failures due to frequent OOMs. Your workloads requires approx {math.ceil((input_data_size / exp_num_executors) * complexity_factor * (
-                    1 + executor_obj.spark_executor_memory_overhead_percent)) / 1024:.2f}g per executor but your executor only has 
-            {exp_spark_executor_memory*executor_obj.spark_memory_fraction / 1024:.2f}g which is the `spark.memory.fraction` where the partition can be cached, persisted or stored in DFs.
+            or job failures due to frequent OOMs. Your workloads requires approx {required_capacity_gb:.2f}g per executor but your executor only has 
+            {available_capacity_gb:.2f}g which is the `spark.memory.fraction` where the partition can be cached, persisted or stored in DFs.
             - Also consider increasing the Spark Overhead memory if your executor size starts becoming bigger to avoid risk of OOM errors.
             """)
         else:
