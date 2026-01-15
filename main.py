@@ -184,22 +184,68 @@ def main():
 """)
         
         partition_core_ratio = total_num_partitions_based_on_cores / executor_obj.total_cores_utilised
+        
+        # Calculate Projected Partition Size based on user's current "Tasks per Core" setting
+        # projected_partition_size = input_data_size / (total_cores * tasks_to_core_ratio)
+        # This is already calculated as `partition_size_based_on_cores`
+        
+        projected_partition_size_mb = partition_size_based_on_cores
+        
         with st.expander("Expand to understand your partitions better"):
             st.plotly_chart(viz.visualize_partition_core_ratio(partition_core_ratio), use_container_width=True)
+            
+            # Show the calculation logic
+            st.plotly_chart(viz.visualize_partition_count_logic(executor_obj.total_cores_utilised, tasks_to_core_ratio), use_container_width=True)
+            
             st.info(f"""
-                - The configurations allow you to have a maximum of {revised_executor_obj.spark_max_num_executors} executors without queuing
-                - Which gives you a maximum total of {revised_executor_obj.total_cores_utilised} executor cores
-                - As a rule of thumb, to keep the CPU busy in scenarios where partitions are uneven, we should aim for tasks as many as 2-4 times the number of cores
-                - So, `target partition count` = {revised_executor_obj.total_cores_utilised}*{tasks_to_core_ratio} = {revised_executor_obj.total_cores_utilised * tasks_to_core_ratio} partitions
-                - The total volume is {input_data_size} MB
-                - So, `Recommended target partition size` = {input_data_size} / {revised_executor_obj.total_cores_utilised} / {tasks_to_core_ratio} = {partition_size_based_on_cores} MB
-                - If the Recommended Target partition size calculated above is greater than 1 GB:
-                    - Your cluster is underpowered and may need more cores
-                    - You may need to increase your partitions to cores ratio
-                - Recommended executors to add = {additional_executors} executors
-                - Recommended workers to add = {additional_workers_required} workers to avoid queuing 
-                - If your sources are file objects, you can set `spark.sql.files.maxPartitionBytes` to somewhere close to {math.ceil(input_data_size / (revised_executor_obj.total_cores_utilised * tasks_to_core_ratio))} MB
-        """)
+                - **Projected Partition Size:** Each partition will be approx **{projected_partition_size_mb:.2f} MB**.
+            """)
+            
+            # Logic Check 1: Partitions too big (> 1GB)
+            if projected_partition_size_mb > 1024:
+                 required_ratio_for_1gb = math.ceil(input_data_size / (executor_obj.total_cores_utilised * 1024))
+                 
+                 st.warning(f"""
+                    **⚠️ Partitions are too large ({projected_partition_size_mb:.2f} MB)**
+                    Ideal partition size is typically **128MB - 1GB**.
+                 """)
+                 
+                 # Refined Recommendation Logic
+                 if required_ratio_for_1gb <= 4:
+                     st.info(f"""
+                        **Recommendation:**
+                        Increase **'Tasks per Core'** from {tasks_to_core_ratio} to **{required_ratio_for_1gb}**.
+                        This is safe and will reduce partition size to ~1GB without adding costs.
+                     """)
+                 else:
+                     st.error(f"""
+                        **Cluster Capacity Insufficient:**
+                        To get partitions under 1GB, you would need a ratio of **{required_ratio_for_1gb}** tasks/core.
+                        Values > 4 can cause significant scheduling overhead and latency.
+                        
+                        **Recommended Action:**
+                        **Add More Cores (Executors/Nodes)** to the cluster.
+                        
+                        *Alternative (Not Recommended):* You can try forcing 'Tasks per Core' to {required_ratio_for_1gb}, but expect slower performance.
+                     """)
+
+            # Logic Check 2: Partitions too small (< 128MB)
+            elif projected_partition_size_mb < 128:
+                 st.info(f"""
+                    **ℹ️ Partitions are relatively small ({projected_partition_size_mb:.2f} MB)**
+                    
+                    This is generally fine, but if they get too small (< 32MB), you might suffer from scheduling overhead.
+                    **Consider decreasing 'Tasks per Core'** to reduce overhead.
+                 """)
+            
+            # Logic Check 3: Just Right
+            else:
+                 st.success(f"""
+                    **✅ Optimal Configuration**
+                    
+                    Your partition size ({projected_partition_size_mb:.2f} MB) is within the healthy range (128MB - 1GB).
+                 """)
+
 
         # file_sizes, max_partition_bytes = file_type_workbook(executor_obj, input_data_size)
 

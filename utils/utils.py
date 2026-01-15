@@ -29,6 +29,8 @@ import streamlit as st
 import pandas as pd
 from scipy.optimize import fsolve
 import numpy as np
+import plotly.graph_objects as go
+import plotly.express as px
 
 
 def convert_to_megabytes(size_str):
@@ -635,27 +637,112 @@ def file_type_workbook():
                                     help='e.g. 2048m, 2g, 1t, 1p', key="file_type_workbook")
     input_data_size = convert_to_megabytes(input_data_size_raw)
     input_data_file_count = st.number_input("""How many files is the source data split into? """, step=1, value=10,
-                                            min_value=1, max_value=20)
+                                            min_value=1)
     max_partition_bytes = st.number_input("What is the the value of `spark.sql.files.maxPartitionBytes`?",
                                           value=134217728, min_value=1, step=134217728,
                                           help="""This value should be in Bytes. Default is 134217728 (128 MB). 128 MB is a good starting point.
 256 MB to 512 MB is generally recommended for larger datasets or more powerful clusters.
 Increase carefully beyond 512 MB only if your cluster is well-provisioned and the job is large and complex.""")
     st.info(f"""That's {max_partition_bytes / 1048576} MB """)
+    open_cost_in_bytes = st.number_input("What is the value of `spark.files.openCostInBytes`?", value=4194304, min_value=0, step=1048576, help="The estimated cost to open a file, measured by the number of bytes could be scanned at the same time. The default is 4MB.")
+    
     distribution = st.radio("Select distribution of file sizes", options=["Normal", "Equal"], horizontal=True)
+    
+    file_sizes = []
+    
     if distribution == "Normal":
         # Input min and max file sizes
-        min_file_size = st.number_input("Minimum file size (MB)", value=32, min_value=1,
+        min_file_size = st.number_input("Minimum simulated file size (MB)", value=32, min_value=1,
                                         help="Minimum possible file size")
-        max_file_size = st.number_input("Maximum file size (MB)", value=512, min_value=1,
+        max_file_size = st.number_input("Maximum simulated file size (MB)", value=512, min_value=1,
                                         help="Maximum possible file size")
 
         # Generate file sizes based on log-normal distribution
         file_sizes = generate_file_sizes_from_log_normal(min_file_size, max_file_size, input_data_size,
                                                          input_data_file_count)
+    else:
+        file_sizes = np.full(input_data_file_count, input_data_size / input_data_file_count)
 
-    elif distribution == "Equal":
-        file_sizes = generate_file_sizes_from_equal_distribution(input_data_size, input_data_file_count)
+    if st.button("Simulate Partitions"):
+        # Simulation Logic
+        # Spark Partition Logic:
+        # 1. Total Bytes = sum(file_sizes) + (num_files * openCostInBytes)
+        # 2. Bytes Per Partition = max(maxPartitionBytes, TotalBytes / defParalleism) -- simplified here to just packing logic
+        
+        # We will simulate the packing:
+        # Iterate files, if file > maxPartitionBytes -> Split it.
+        # If file < maxPartitionBytes -> Pack it until next file doesn't fit (considering openCost).
+        
+        partitions = []
+        current_partition_size = 0
+        
+        max_partition_bytes_mb = max_partition_bytes / 1024 / 1024
+        open_cost_mb = open_cost_in_bytes / 1024 / 1024
+        
+        for file_size in file_sizes:
+            # If a single file is huge, it gets splitted
+            if file_size > max_partition_bytes_mb:
+                # Close current partition if it has data
+                if current_partition_size > 0:
+                    partitions.append(current_partition_size)
+                    current_partition_size = 0
+                    
+                # Split this huge file
+                # It will be split into N partitions of max_partition_bytes
+                # The remainder will start a new partition or stand alone
+                num_splits = math.ceil(file_size / max_partition_bytes_mb)
+                for _ in range(num_splits - 1):
+                    partitions.append(max_partition_bytes_mb)
+                
+                # The remainder logic is tricky in Spark, but essentially:
+                remainder = file_size % max_partition_bytes_mb
+                if remainder == 0:
+                    partitions.append(max_partition_bytes_mb)
+                else:
+                    # The remainder starts a new packing bucket (effectively)
+                    current_partition_size = remainder + open_cost_mb
+            
+            else:
+                # Small file, try to pack
+                file_cost = file_size + open_cost_mb
+                
+                if current_partition_size + file_cost > max_partition_bytes_mb:
+                    # Determine overfill
+                    if current_partition_size > 0:
+                        partitions.append(current_partition_size)
+                    current_partition_size = file_cost
+                else:
+                    current_partition_size += file_cost
+        
+        # Append last partition
+        if current_partition_size > 0:
+            partitions.append(current_partition_size)
+            
+        # Analysis
+        num_partitions = len(partitions)
+        avg_size = np.mean(partitions) if partitions else 0
+        
+        st.divider()
+        st.subheader("Simulation Results")
+        
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Estimated Partitions", f"{num_partitions}")
+        col2.metric("Avg Partition Size", f"{avg_size:.2f} MB")
+        col3.metric("Max Partition Bytes", f"{max_partition_bytes_mb:.0f} MB")
+        
+        # Historgram
+        import plotly.express as px
+        fig = px.histogram(x=partitions, nbins=30, labels={'x': 'Partition Size (MB)', 'y': 'Count'}, title="Distribution of Partition Sizes")
+        fig.update_layout(bargap=0.1)
+        st.plotly_chart(fig, use_container_width=True)
+        
+        # Explain OpenCost impact
+        total_open_cost_overhead = input_data_file_count * open_cost_mb
+        st.info(f"""
+            **Parameter Impact:**
+            - **OpenCostInBytes:** Added a virtual overhead of **{total_open_cost_overhead:.1f} MB** total to the packing logic ({open_cost_mb:.1f} MB per file).
+            - This ensures small files don't get packed too tightly, preserving parallelism.
+        """)
 
     # Calculate the safe partition size based on memory fraction
     # safe_partition_size = (executor_obj.spark_memory_fraction * executor_obj.spark_onheap_memory * 1024 * 1024) / executor_obj.spark_executor_cores

@@ -154,3 +154,23 @@ def visualize_memory_recommendation_story(
         waterfallgap = 0.3
     )
     return fig
+
+def visualize_partition_count_logic(cores, ratio):
+    """
+    Creates a visual representation of the partition count calculation.
+    Target Partition Count = Total Cores * Tasks Per Core
+    """
+    total_partitions = int(cores * ratio)
+    
+    fig = go.Figure(go.Indicator(
+        mode = "number+delta",
+        value = total_partitions,
+        title = {"text": f"Partition Count<br><span style='font-size:0.8em;color:gray'>({int(cores)} Cores × {ratio} Tasks/Core)</span>"},
+        domain = {'x': [0, 1], 'y': [0, 1]}
+    ))
+    
+    fig.update_layout(
+        height=200, 
+        margin=dict(l=20, r=20, t=40, b=20)
+    )
+    return fig
