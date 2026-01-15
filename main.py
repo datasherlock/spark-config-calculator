@@ -192,16 +192,21 @@ def main():
         projected_partition_size_mb = partition_size_based_on_cores
         
         with st.expander("Expand to understand your partitions better"):
-            st.plotly_chart(viz.visualize_partition_core_ratio(partition_core_ratio), use_container_width=True)
             
-            # Show the calculation logic
-            st.plotly_chart(viz.visualize_partition_count_logic(executor_obj.total_cores_utilised, tasks_to_core_ratio), use_container_width=True)
             
-            st.info(f"""
-                - **Projected Partition Size:** Each partition will be approx **{projected_partition_size_mb:.2f} MB**.
+            # Text-based breakdown for clarity
+            st.markdown(f"""
+            
+            
+            **1. Total Cores available**
+            > `{executor_obj.num_workers} Workers` × `{executor_obj.num_executors_per_node} Executors/Worker` × `{executor_obj.spark_executor_cores} Cores/Executor` = **{executor_obj.total_cores_utilised} Total Cores**
+            
+            **2. Target Partition Count**
+            > `{executor_obj.total_cores_utilised} Cores` × `{tasks_to_core_ratio} Tasks/Core` = **{total_num_partitions_based_on_cores} Partitions**
+            
+            **3. Projected Partition Size**
+            > `{input_data_size} MB Data` ÷ `{total_num_partitions_based_on_cores} Partitions` = **{projected_partition_size_mb:.2f} MB**
             """)
-            
-            # Logic Check 1: Partitions too big (> 1GB)
             if projected_partition_size_mb > 1024:
                  required_ratio_for_1gb = math.ceil(input_data_size / (executor_obj.total_cores_utilised * 1024))
                  
@@ -225,9 +230,45 @@ def main():
                         
                         **Recommended Action:**
                         **Add More Cores (Executors/Nodes)** to the cluster.
-                        
-                        *Alternative (Not Recommended):* You can try forcing 'Tasks per Core' to {required_ratio_for_1gb}, but expect slower performance.
                      """)
+                     
+                     # Calculate exact expansion needs
+                     # Target: 4 tasks/core, 1024MB partitions
+                     target_partition_count = math.ceil(input_data_size / 1024)
+                     target_total_cores_needed = math.ceil(target_partition_count / 4)
+                     missing_cores = target_total_cores_needed - executor_obj.total_cores_utilised
+                     
+                     if missing_cores > 0:
+                         # Calculate effective Spark cores added per node
+                         # This ensures accurate scaling recommendations
+                         effective_cores_per_node = executor_obj.num_executors_per_node * executor_obj.spark_executor_cores
+                         
+                         # Fallback if calculation fails (unlikely)
+                         if effective_cores_per_node <= 0:
+                             effective_cores_per_node = getattr(executor_obj, 'yarn_cpu_vcores', 4)
+
+                         recommended_nodes = math.ceil(missing_cores / effective_cores_per_node)
+                         
+                         st.error(f"""
+                            **Expansion Calculation:**
+                            To process this data with a healthy **4 tasks/core** ratio:
+                            -   You need **{target_total_cores_needed} Total Cores** (currently {executor_obj.total_cores_utilised}).
+                            -   **Add ~{recommended_nodes} Nodes** (based on {effective_cores_per_node} effective cores/node).
+                         """)
+                         
+                         with st.expander("🔎 View Expansion Math Details"):
+                             st.markdown(f"""
+                             **Formula:**
+                             $$
+                             \\text{{Missing Cores}} = {target_total_cores_needed} - {executor_obj.total_cores_utilised} = {missing_cores}
+                             $$
+                             $$
+                             \\text{{Effective Cores Per Node}} = \\text{{Executors/Node}} ({executor_obj.num_executors_per_node}) \\times \\text{{Cores/Executor}} ({executor_obj.spark_executor_cores}) = {effective_cores_per_node}
+                             $$
+                             $$
+                             \\text{{Recommended Nodes}} = \\lceil \\frac{{{missing_cores}}}{{{effective_cores_per_node}}} \\rceil = {recommended_nodes}
+                             $$
+                             """)
 
             # Logic Check 2: Partitions too small (< 128MB)
             elif projected_partition_size_mb < 128:
@@ -259,22 +300,22 @@ def main():
         # st.markdown("### Partition Optimization")
         
 
-        if partition_core_ratio < 2 or partition_core_ratio > 4:
-            st.warning(
-                f"""
-                Warning: The current partition-to-core ratio is {partition_core_ratio:.2f}. 
-                This ratio indicates that there are {total_num_partitions_based_on_cores} partitions relative to the 
-                {executor_obj.total_cores_utilised} available cores. The recommended range is 2 - 4. 
+        # if partition_core_ratio < 2 or partition_core_ratio > 4:
+        #     st.warning(
+        #         f"""
+        #         Warning: The current partition-to-core ratio is {partition_core_ratio:.2f}. 
+        #         This ratio indicates that there are {total_num_partitions_based_on_cores} partitions relative to the 
+        #         {executor_obj.total_cores_utilised} available cores. The recommended range is 2 - 4. 
                                      
-                **Action Required:** 
-                Please consider adjusting the number of input files, the size of each partition (`spark.sql.files.maxPartitionBytes`), 
-                or the cluster configuration (e.g., the number of cores) to bring this ratio within the recommended range. 
-                This adjustment will help ensure that your Spark job runs efficiently, fully utilizing the available resources 
-                without incurring unnecessary overhead. Else, consider adding at least {recommended_node_count + 4}  
-                cores to the cluster. """)
-        else:
-            st.info(
-                f"""The current partition-to-core ratio is {partition_core_ratio:.2f} which is within the recommended range""")
+        #         **Action Required:** 
+        #         Please consider adjusting the number of input files, the size of each partition (`spark.sql.files.maxPartitionBytes`), 
+        #         or the cluster configuration (e.g., the number of cores) to bring this ratio within the recommended range. 
+        #         This adjustment will help ensure that your Spark job runs efficiently, fully utilizing the available resources 
+        #         without incurring unnecessary overhead. Else, consider adding at least {recommended_node_count + 4}  
+        #         cores to the cluster. """)
+        # else:
+        #     st.info(
+        #         f"""The current partition-to-core ratio is {partition_core_ratio:.2f} which is within the recommended range""")
 
         # with st.expander("Click here to read more"):
         #     st.info(f"""
@@ -297,24 +338,6 @@ def main():
             exp_spark_executor_memory = executor_obj.spark_onheap_memory
 
 
-        required_capacity_gb = math.ceil((input_data_size / exp_num_executors) * complexity_factor * (
-                1 + executor_obj.spark_executor_memory_overhead_percent)) / 1024
-        available_capacity_gb = (exp_spark_executor_memory * executor_obj.spark_memory_fraction) / 1024
-        
-        st.markdown("### Capacity Analysis")
-        st.plotly_chart(viz.visualize_cluster_capacity(required_capacity_gb, available_capacity_gb), use_container_width=True)
-
-        if math.ceil((input_data_size / exp_num_executors) * complexity_factor * (
-                1 + executor_obj.spark_executor_memory_overhead_percent)) > exp_spark_executor_memory*executor_obj.spark_memory_fraction:
-            st.warning(f"""
-            - Ideally, we should aim for the partitions to fit into the execution memory area of the executor. This is the Execution Memory + Storage Memory governed by `spark.memory.fraction`
-            - You are working with insufficient cluster capacity and run the risk of poor performance because of high disk IO
-            or job failures due to frequent OOMs. Your workloads requires approx {required_capacity_gb:.2f}g per executor but your executor only has 
-            {available_capacity_gb:.2f}g which is the `spark.memory.fraction` where the partition can be cached, persisted or stored in DFs.
-            - Also consider increasing the Spark Overhead memory if your executor size starts becoming bigger to avoid risk of OOM errors.
-            """)
-        else:
-            st.info(f"""Your cluster size is sufficient""")
 
         # workload_details_explanation(complexity_factor, executor_obj, exp_num_executors, input_data_size_in_memory)
 

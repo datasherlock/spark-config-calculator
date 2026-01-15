@@ -27,38 +27,6 @@ def visualize_memory_breakdown(storage_memory, execution_memory, user_memory, re
     )
     return fig
 
-def visualize_partition_core_ratio(ratio, recommended_min=2, recommended_max=4):
-    """
-    Creates a gauge chart for Partition-to-Core Ratio.
-    """
-    color = "green"
-    if ratio < recommended_min or ratio > recommended_max:
-        color = "red"
-    
-    fig = go.Figure(go.Indicator(
-        mode = "gauge+number",
-        value = ratio,
-        title = {'text': "Partition to Core Ratio"},
-        domain = {'x': [0, 1], 'y': [0, 1]},
-        gauge = {
-            'axis': {'range': [None, max(ratio * 1.5, recommended_max * 1.5)]},
-            'bar': {'color': color},
-            'steps': [
-                {'range': [0, recommended_min], 'color': "lightgray"},
-                {'range': [recommended_min, recommended_max], 'color': "lightgreen"},
-                {'range': [recommended_max, max(ratio * 1.5, recommended_max * 1.5)], 'color': "lightgray"}
-            ],
-            'threshold': {
-                'line': {'color': "red", 'width': 4},
-                'thickness': 0.75,
-                'value': ratio
-            }
-        }
-    ))
-    
-    fig.update_layout(height=300, margin=dict(l=20, r=20, t=40, b=20))
-    return fig
-
 def visualize_cluster_capacity(required_memory, available_memory):
     """
     Creates a bar chart comparing required memory vs available memory per executor.
@@ -147,7 +115,7 @@ def visualize_memory_recommendation_story(
     ))
 
     fig.update_layout(
-        title = "How we calculated your memory recommendation",
+        title = "Memory recommendation explanation",
         showlegend = False,
         height=450,
         margin=dict(l=20, r=20, t=50, b=20),
@@ -155,22 +123,65 @@ def visualize_memory_recommendation_story(
     )
     return fig
 
-def visualize_partition_count_logic(cores, ratio):
+def visualize_partition_count_logic(num_workers, num_executors_per_node, spark_executor_cores, total_executors, total_cores, ratio):
     """
-    Creates a visual representation of the partition count calculation.
-    Target Partition Count = Total Cores * Tasks Per Core
+    Creates a visual representation of the partition count calculation with breakdown.
+    Breakdown: Nodes -> Executors -> Cores -> Partitions
     """
-    total_partitions = int(cores * ratio)
+    total_partitions = int(total_cores * ratio)
+    
+    # Derivation text
+    # e.g. (2 Nodes x 2 Execs/Node) => 4 Execs
+    # 4 Execs x 5 Cores/Exec => 20 Cores
+    # 20 Cores x 4 Tasks/Core => 80 Partitions
+    
+    breakdown_html = (
+        f"<span style='font-size:0.8em;color:gray'>"
+        f"({num_workers} Workers × {num_executors_per_node} Execs/Node) ⇒ {total_executors} Execs<br>"
+        f"({total_executors} Execs × {spark_executor_cores} Cores/Exec) ⇒ {total_cores} Cores<br>"
+        f"({total_cores} Cores × {ratio} Tasks/Core)"
+        f"</span>"
+    )
     
     fig = go.Figure(go.Indicator(
-        mode = "number+delta",
+        mode = "number",
         value = total_partitions,
-        title = {"text": f"Partition Count<br><span style='font-size:0.8em;color:gray'>({int(cores)} Cores × {ratio} Tasks/Core)</span>"},
+        title = {"text": f"Target Partition Count<br>{breakdown_html}"},
         domain = {'x': [0, 1], 'y': [0, 1]}
     ))
     
     fig.update_layout(
-        height=200, 
-        margin=dict(l=20, r=20, t=40, b=20)
+        height=300, 
+        margin=dict(l=20, r=20, t=100, b=20)
+    )
+    return fig
+
+def visualize_partition_size_logic(input_data_size_mb, total_partitions):
+    """
+    Creates a visual representation of the partition size calculation.
+    Formula: Total Data / Total Partitions = Size
+    """
+    if total_partitions == 0:
+        return go.Figure()
+
+    partition_size = input_data_size_mb / total_partitions
+    
+    # Calculate GB for display if > 1024
+    if input_data_size_mb > 1024:
+        data_text = f"{input_data_size_mb/1024:.1f} GB"
+    else:
+        data_text = f"{int(input_data_size_mb)} MB"
+
+    fig = go.Figure(go.Indicator(
+        mode = "number",
+        value = partition_size,
+        number = {"suffix": " MB"},
+        title = {"text": f"Projected Partition Size<br><span style='font-size:0.8em;color:gray'>({data_text} Data / {total_partitions} Partitions)</span>"},
+        domain = {'x': [0, 1], 'y': [0, 1]}
+    ))
+    
+    fig.update_layout(
+        height=300, 
+        margin=dict(l=20, r=20, t=100, b=20)
     )
     return fig
