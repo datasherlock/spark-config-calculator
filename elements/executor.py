@@ -28,6 +28,7 @@ import math
 import streamlit as st
 from scipy.optimize import fsolve
 import pandas as pd
+import numpy as np
 from elements.node import NodeConfig
 from utils.utils import create_recommendations_matrix, convert_to_megabytes
 import matplotlib.pyplot as plt
@@ -149,10 +150,10 @@ class SparkExecutorConfig(NodeConfig):
 
         try:
             memory_per_container_mb = yarn_memory_mb / num_executors_per_node  # x / y
-            equation = lambda z: z - math.floor(
+            equation = lambda z: z - np.floor(
                 (memory_per_container_mb -
                  spark_offheap_memory -
-                 max(384, spark_executor_memory_overhead_percent * z)) /
+                 np.maximum(384, spark_executor_memory_overhead_percent * z)) /
                 yarn_scheduler_minimum_allocation_mb
             ) * yarn_scheduler_minimum_allocation_mb
 

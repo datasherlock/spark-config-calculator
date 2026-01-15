@@ -72,10 +72,10 @@ def solve_equation(yarn_memory_mb, spark_executor_memory_overhead_percent, spark
 
         memory_per_container_mb = yarn_memory_mb / num_executors_per_node  # x / y
 
-        equation = lambda z: z - math.floor(
+        equation = lambda z: z - np.floor(
             (memory_per_container_mb -
              spark_offheap_memory -
-             max(384, spark_executor_memory_overhead_percent * z)) /
+             np.maximum(384, spark_executor_memory_overhead_percent * z)) /
             yarn_scheduler_minimum_allocation_mb
         ) * yarn_scheduler_minimum_allocation_mb
 
@@ -160,7 +160,7 @@ def set_page_header_format():
 
 #@st.dialog("Recommendations")
 def write_dataframe(df):
-    st.dataframe(df["Recommended Spark Configurations"], use_container_width=True, hide_index=True)
+    st.dataframe(df["Spark Configurations"], use_container_width=True, hide_index=True)
     with st.expander("Click To View Detailed Explanations", expanded=False):
         styled_df = df.style.set_properties(
             **{
@@ -223,7 +223,7 @@ def create_recommendations_matrix(spark_executor_cores, spark_executor_memory_ov
         executor_explanation = [f"The number of executors to launch for this application."]
 
     return pd.DataFrame({
-        'Recommended Spark Configurations': [
+        'Spark Configurations': [
                                                 f"spark.executor.memory={int(spark_executor_memory)}m",
                                                 f"spark.executor.cores={spark_executor_cores}",
                                                 f"spark.memory.fraction={spark_memory_fraction}",
@@ -487,7 +487,7 @@ def construct_dataproc_submit_command(df, cluster_name, region):
     - str: Dataproc job submission command.
     """
     # Extract configurations from the DataFrame
-    configurations = df["Recommended Spark Configurations"]
+    configurations = df["Spark Configurations"]
 
     # Construct the Spark-submit command
     spark_submit_command = """./bin/spark-submit --class <main class> \\ \n --master yarn \\\n"""
@@ -734,10 +734,10 @@ def configure_workload():
     input_data_size_raw = st.text_input("What is the total size of the data you are going to process?", value='1t',
                                         help='e.g. 2048m, 2g, 1t, 1p')
 
-    # disk_spill_sensitivity_factor = st.number_input(
-    #     "What percentage of the input volume are you willing to spill to disk",
-    #     help="""You can start with 0-10% for very performance sensitive workloads and tune upwards for general workloads""",
-    #     min_value=0, max_value=100, value=10, step=10) / 100
+    disk_spill_sensitivity_factor = st.number_input(
+         "What percentage of the input volume are you willing to spill to disk",
+         help="""You can start with 0-10% for very performance sensitive workloads and tune upwards for general workloads""",
+         min_value=0, max_value=100, value=10, step=10) / 100
 
     expected_partition_size = st.number_input("What is your expected partition/task size?",
                                               value=134217728, min_value=1, step=134217728,
@@ -755,7 +755,7 @@ def configure_workload():
     if st.button("Learn About Partitioning With File Sources"):
         file_type_workbook()
 
-    # input_data_size_in_memory = input_data_size * (1 - disk_spill_sensitivity_factor)
+    #input_data_size_in_memory = input_data_size * (1 - disk_spill_sensitivity_factor)
 
     tasks_to_core_ratio = st.slider("The Tasks/Partitions to Executor Cores Ratio you are aiming for", 1, 1, 4,
                                     help="""
@@ -780,6 +780,7 @@ def configure_workload():
                             | **Resource Utilization**   | Efficient for CPU-heavy jobs     | Better for IO-bound jobs         |
     """)
 
+
     if_joins = st.radio("Do you have any complex joins or aggregations that result in shuffling?",
                         options=["Yes", "No"])
     if_cache = st.radio("Are you caching or persisting data?", options=["Yes", "No"])
@@ -791,4 +792,4 @@ def configure_workload():
     if_others_factor = 0.4 if if_others == "Yes" else 0
     complexity_factor = if_join_factor + if_cache_factor + if_others_factor + 1
 
-    return input_data_size, tasks_to_core_ratio, complexity_factor, expected_partition_size
+    return input_data_size, tasks_to_core_ratio, complexity_factor, expected_partition_size, disk_spill_sensitivity_factor

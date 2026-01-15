@@ -49,7 +49,7 @@ def main():
         executor_obj.configure_node()  # Configures node settings
         executor_obj.configure_executor()  # Configures executor settings
         with workload:
-            input_data_size, tasks_to_core_ratio, complexity_factor, expected_partition_size = configure_workload()
+            input_data_size, tasks_to_core_ratio, complexity_factor, expected_partition_size, disk_spill_sensitivity_factor = configure_workload()
         executor_obj.calculate_recommendations()
         revised_executor_obj = copy.deepcopy(executor_obj)
 
@@ -57,7 +57,7 @@ def main():
 
     with middle_container:
         # Display the checkbox based on the capacity scheduler used
-        revise_recommended_configurations = st.checkbox("Tune Recommended Configurations?")
+        revise_recommended_configurations = st.checkbox("Tune Configurations?")
 
         if revise_recommended_configurations:
             revised_memory_column, revised_num_executors_column = st.columns([0.5,0.5])
@@ -143,16 +143,17 @@ def main():
         # recommended_executor_memory = expected_partition_size*revised_executor_obj.spark_executor_cores / \
         #                              (revised_executor_obj.spark_memory_fraction*(1 - revised_executor_obj.spark_executor_memory_overhead_percent))
 
-        recommended_executor_memory = math.ceil((((expected_partition_size*executor_obj.spark_executor_cores) / executor_obj.spark_memory_fraction) + 300) / 1024)
-
+        recommended_executor_memory = math.ceil((((expected_partition_size*executor_obj.spark_executor_cores)*(1-disk_spill_sensitivity_factor) / executor_obj.spark_memory_fraction) + 300) / 1024)
+        
         with st.expander(f"""Recommended Executor Memory = {round(recommended_executor_memory,2)}g"""):
             st.info(f"""
                     - Each partition is expected to be {expected_partition_size} MB large and each executor has {executor_obj.spark_executor_cores} cores
                     - Therefore, each executor must be at least {expected_partition_size}*{executor_obj.spark_executor_cores} MB large = {expected_partition_size*executor_obj.spark_executor_cores} MB
                     - But the executor's memory is split into different regions and only the portion allocated by `spark.execution.memory` is available for partition storage, shuffles, etc.
                     - So each executor must be {expected_partition_size*executor_obj.spark_executor_cores} / {executor_obj.spark_memory_fraction} = {expected_partition_size*executor_obj.spark_executor_cores / executor_obj.spark_memory_fraction} MB
+                    - If disk spill is enabled, then the executor's memory is further reduced by {disk_spill_sensitivity_factor*100} % to {math.ceil((expected_partition_size*executor_obj.spark_executor_cores)*(1-disk_spill_sensitivity_factor)/executor_obj.spark_memory_fraction)} MB
                     - Spark also requires the addition of 300 MB reserved memory
-                    - So the total `spark.executor.memory` = {expected_partition_size*executor_obj.spark_executor_cores / executor_obj.spark_memory_fraction + 300} MB
+                    - So the total `spark.executor.memory` = {math.ceil((expected_partition_size*executor_obj.spark_executor_cores)*(1-disk_spill_sensitivity_factor)/executor_obj.spark_memory_fraction) + 300} MB
                     - Rounding to the nearest GB: spark.executor.memory = {recommended_executor_memory} GB
 """)
 
