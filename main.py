@@ -35,8 +35,8 @@ import random
 
 def main():
     set_page_header_format()
-
-    left, middle, right = st.columns([0.3, 0.4, 0.25])
+    
+    left, middle, right = st.columns([0.2, 0.35, 0.45])
     left_container = left.container(border=True)
     right_container = right.container(border=True)
     middle_container = middle.container(border=True)
@@ -171,7 +171,7 @@ def main():
                 executor_obj.spark_executor_cores, 
                 disk_spill_sensitivity_factor, 
                 executor_obj.spark_memory_fraction
-            ), use_container_width=True)
+            ), width="stretch")
             st.info(f"""
                     - Each partition is expected to be {expected_partition_size} MB large and each executor has {executor_obj.spark_executor_cores} cores
                     - Therefore, each executor must be at least {expected_partition_size}*{executor_obj.spark_executor_cores} MB large = {expected_partition_size*executor_obj.spark_executor_cores} MB

@@ -102,14 +102,11 @@ def set_page_header_format():
     st.markdown(
         """
             <style>
-                .appview-container .main .block-container {{
-                    padding-top: {padding_top}rem;
-                    padding-bottom: {padding_bottom}rem;
-                    }}
-
-            </style>""".format(
-            padding_top=0, padding_bottom=1
-        ),
+                div.block-container {
+                    padding-top: 3rem;
+                    padding-bottom: 1rem;
+                }
+            </style>""",
         unsafe_allow_html=True,
     )
 
@@ -120,25 +117,28 @@ def set_page_header_format():
                 padding: 10px;
                 color: white;
                 text-align: center;
-                top-margin: 0px;
-                
+                margin-top: 10px;
+                margin-bottom: 20px;
+                border-radius: 5px;
             }
             .navbar a {
                 color: white;
                 text-decoration: none;
                 padding: 10px;
             }
+            .navbar a:hover {
+                color: #ddd;
+            }
         </style>
         <div class="navbar">
-            <a href="https://www.jeromerajan.com">About</a>
-            <a href="https://linkedin.com/in/jeromerajan">LinkedIn</a>
-            <a href="https://medium.com/@datasherlock">Medium</a>
-            <a href="https://github.com/datasherlock">Github</a>
-            <a href="https://buymeacoffee.com/datasherlock">Buy me a coffee</a>
+            <a href="https://www.jeromerajan.com" target="_blank">About</a>
+            <a href="https://linkedin.com/in/jeromerajan" target="_blank">LinkedIn</a>
+            <a href="https://medium.com/@datasherlock" target="_blank">Medium</a>
+            <a href="https://github.com/datasherlock" target="_blank">Github</a>
+            <a href="https://buymeacoffee.com/datasherlock" target="_blank">Buy me a coffee</a>
         </div>
     """
-    st.markdown("""<p />""", unsafe_allow_html=True)
-    st.markdown("<h1 style='text-align: center; '>Spark Configuration Calculator</h1>", unsafe_allow_html=True)
+    st.markdown("<h1 style='text-align: center; margin-top: 0; padding-top: 0;'>Spark Configuration Calculator</h1>", unsafe_allow_html=True)
     st.markdown(navbar, unsafe_allow_html=True)
 
     # columns = st.columns(8)
