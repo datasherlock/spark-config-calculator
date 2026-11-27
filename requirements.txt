@@ -1,7 +1,0 @@
-scipy
-streamlit
-pandas
-numpy
-matplotlib
-setuptools
-plotly

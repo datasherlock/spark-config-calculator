@@ -1,0 +1,14 @@
+{
+  "name": "spark-config-calculator",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Size Spark executors for a cluster, with every number traced to the Spark documentation.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "start": "python3 -m http.server 8080",
+    "test": "node --test",
+    "typecheck": "npx --yes -p typescript@5 tsc -p tsconfig.json",
+    "verify-sources": "node tools/verify-sources.mjs"
+  }
+}

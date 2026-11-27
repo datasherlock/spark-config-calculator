@@ -1,79 +1,104 @@
-# Spark Configuration Calculator
+# Spark Config Calculator
 
-🕵️ This app helps you calculate optimal Spark configurations for your cluster. 
+Size Spark executors for a YARN or Kubernetes cluster. Describe the cluster, and the page works out
+executor cores, memory and count. Every number comes with its reason and the line of the Apache Spark
+documentation behind it.
 
-## Description
+Checked against the Apache Spark 4.3.0 documentation, and the Google Cloud documentation for Managed
+Service for Apache Spark.
 
-This Streamlit app provides a user-friendly interface to calculate Spark configurations based on your cluster's hardware and desired settings. It simplifies the process of determining appropriate values for executor memory, cores, and other crucial parameters, helping you optimize Spark performance and resource utilization.
+## What it does
 
-## Features
+The page is one screen: inputs on the left, a live picture in the middle, details on the right.
 
-- **Interactive Configuration:** Input your cluster's node specifications, desired executor settings, and other relevant parameters through an intuitive UI.
-- **Automatic Calculation:** The app automatically calculates recommended Spark configurations based on your inputs, ensuring optimal resource allocation and performance.
-- **Memory Breakdown Guidance:** Understand how memory is allocated within Spark executors, including storage, execution, and user memory, with clear explanations.
-- **Utilization Scorecard:** Get a visual representation of your cluster's memory and CPU utilization based on the calculated configurations.
-- **Revised Configuration Tuning:** Fine-tune executor memory and instantly see revised configurations and utilization metrics, allowing for iterative optimization.
-- **Spark Submit Command Generation:**  Obtain the  Spark Submit commands  based on your calculated configurations for easy job submission.
+- **Shows the layout as a picture.** The cluster as node tiles, one node with its executors, and one
+  executor with its memory: heap, execution, storage, your objects, reserved and overhead. Every box is
+  sized by the numbers and resizes as you change an input.
+- **Explains any part on click.** Click a box to see what it is, the arithmetic behind its size, the
+  settings that control it, and the quote and link that support it. Where the documentation is silent,
+  the page says so.
+- **Checks the workload against the layout.** With a data size, it shows whether the largest task fits
+  in its share of memory, whether cached data fits, and how many rounds of tasks the read takes. It
+  gives a time only from a task time you measured, and never a made-up chance of failure.
+- **Knows three platforms.** Google Cloud (Managed Service for Apache Spark on clusters, formerly
+  Dataproc), any other YARN cluster, and Kubernetes. On Google Cloud it applies that platform's defaults
+  and marks what is fixed when the cluster is created.
+- **Sizes executors to fill the nodes.** It applies Spark's own container rule: heap + non-heap overhead
+  + off-heap + PySpark memory. On YARN it also applies the container rounding step.
+- **Leaves room for the driver.** In cluster mode the driver takes a container. In client mode on YARN
+  the Application Master takes a small one. Click the first node tile to see it.
+- **Explains its own words.** Spark terms in any explanation are links. Each opens a card with the
+  meaning in plain words, a small diagram, the value in your layout and the sources.
+- **Flags risks on the picture, with a one-click fix.** Heaps of 32 GB and above, idle cores, Python on
+  YARN with the default overhead, tasks that may not fit in memory.
+- **Undo, redo, compare.** Undo and redo any change (`Ctrl+Z`, `Ctrl+Shift+Z`). Save up to four
+  scenarios, see live differences against one of them, or open them side by side.
+- **Copy and run.** `spark-submit`, `spark-defaults.conf`, and `gcloud` for Google Cloud.
+- **Share.** The link in the address bar always reopens the exact setup.
 
-## Usage
+## Run it
 
-1. **Input Cluster Configuration:**
-   - Enter the number of worker nodes in your cluster.
-   - Choose the Capacity Scheduler (Dominant Resource Calculator or Default Resource Calculator).
-   - Optionally provide the cluster name and GCP region for generating Dataproc job submission commands.
-
-2. **Input Node Configuration:**
-   - Specify the total RAM per node in GB.
-   - Set the number of cores per node.
-   - Determine the percentage of memory to reserve for the OS.
-   - Input the value of `yarn.nodemanager.resource.memory-mb` from your `yarn-site.xml` file.
-   - Specify the `yarn.scheduler.minimum-allocation-mb` value.
-   - Decide whether to reserve a core for the OS daemon.
-   - If using the Dominant Resource Calculator, choose whether to oversubscribe CPU and adjust the YARN CPU vCores accordingly.
-
-3. **Input Executor Configuration:**
-   - Set the desired `spark.executor.cores` (cores per executor).
-   - Adjust `spark.executor.memoryOverheadFactor` as a percentage.
-   - Input values for `spark.memory.fraction` and `spark.memory.storageFraction`.
-   - Specify `spark.memory.offHeap.size` in MB.
-   - Select the `spark.submit.deployMode` (client or cluster).
-   - Choose whether to enable dynamic allocation using `spark.dynamicAllocation.enabled`.
-
-4. **Review Recommendations:**
-   - The app displays recommended Spark configurations in a table format, along with explanations for each parameter.
-   - A memory breakdown visualization shows the allocation of storage, execution, and user memory within executors.
-   - The utilization scorecard provides insights into memory and CPU utilization based on the chosen settings.
-
-5. **Fine-tune and Generate Commands:**
-   - Use the "Revised Configurations" tab to adjust executor memory and observe the impact on utilization.
-   - Copy the generated Spark Submit, Dataproc Spark Submit, or Dataproc PySpark Submit commands for easy job submission.
-
-## Installation
+There is no build step and no dependency. It is one HTML file, one stylesheet and a few JavaScript
+modules. Serve the folder with any static server:
 
 ```bash
-pip install -r requirements.txt
-streamlit run main.py
+python3 -m http.server 8080
+# open http://localhost:8080
 ```
 
-## Contributing
+Opening `index.html` straight from disk does not work, because browsers block JavaScript modules on
+`file://` pages.
 
-Contributions are welcome! Feel free to open issues or submit pull requests.
+## Host it
+
+Any static host works. For GitHub Pages: **Settings → Pages → Deploy from a branch → `main`, `/ (root)`**.
+
+To place it inside another page, add `?embed` to hide the name and footer. Give the frame at least
+1240 by 720 pixels so the three panels sit side by side:
+
+```html
+<iframe src="https://<your-host>/spark-config-calculator/?embed" style="width:100%;height:760px;border:0"></iframe>
+```
+
+## Check it
+
+```bash
+npm test                 # node --test: the sizing maths, the reasons, commands, undo, share links
+npm run typecheck        # TypeScript checks the JSDoc types (downloads typescript on first run)
+npm run verify-sources   # fetches every linked page and confirms each quote is still there
+```
+
+Run `verify-sources` after changing `SPARK_VERSION` in `js/sources.js`. It fails when a quote or an
+anchor no longer exists, so the reasons shown in the app cannot drift from the documentation.
+
+## Layout
+
+| File | Purpose |
+| --- | --- |
+| `js/engine.js` | The sizing maths. Pure functions, no page access. |
+| `js/sources.js` | Every quote and link the app cites. |
+| `js/explain.js` | Settings, their reasons, and the checks. |
+| `js/fields.js` | One description of every input: label, limits, help, sources. |
+| `js/export.js` | The commands. |
+| `js/store.js` | Undo and redo, share links, saved scenarios. |
+| `js/parts.js` | What each part of the picture is and why it has its size. |
+| `js/stage.js` | The picture: workload fit, node, executor. |
+| `js/glossary.js` | Plain-words meanings of the Spark terms, and how they are found in a sentence. |
+| `js/glossary-view.js`, `js/terms-link.js` | The term card with its diagrams, and the links to it. |
+| `js/form.js`, `js/inspector.js`, `js/toolbar.js`, `js/scenarios.js`, `js/commands.js`, `js/compare.js`, `js/sources-view.js` | The other views. |
+| `js/app.js` | Wires state, views and the browser together. |
+| `tests/` | Tests for everything that does not need a browser. |
+| `tools/verify-sources.mjs` | The documentation check. |
+
+## Limits
+
+The numbers are a sound first run, not a guarantee. How much memory a job needs depends on its data and
+its queries. The Spark documentation's own advice is to measure: cache a sample and read its size on the
+Storage page of the Spark UI.
 
 ## License
 
-This project is licensed under the MIT License.
+MIT. See [LICENSE](LICENSE).
 
-## Acknowledgements
-
-- [Streamlit](https://streamlit.io/)
-- [Spark](https://spark.apache.org/)
-
-## Connect with me
-
-- [About](https://www.jeromerajan.com)
-- [LinkedIn](https://linkedin.com/in/jeromerajan)
-- [Medium](https://medium.com/@datasherlock)
-- [Github](https://github.com/datasherlock)
-- [Buy me a coffee](https://buymeacoffee.com/datasherlock)
-
-This README was generated by another mini-project of mine - [HELPME-README](https://github.com/datasherlock/helpme-readme)
+Built by [Jerome Rajan](https://www.jeromerajan.com). An independent tool, not affiliated with the Apache
+Software Foundation. Apache Spark is a trademark of the Apache Software Foundation.

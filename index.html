@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Spark Config Calculator</title>
+    <meta
+      name="description"
+      content="Size Spark executors for a YARN or Kubernetes cluster. Every number comes with its reason and the line of the Spark documentation behind it."
+    />
+    <meta property="og:title" content="Spark Config Calculator" />
+    <meta
+      property="og:description"
+      content="Size Spark executors for your cluster, with the reason and the documentation behind every number."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="color-scheme" content="light dark" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b57d0'/%3E%3Cpath d='M16 5l2.6 8.4L27 16l-8.4 2.6L16 27l-2.6-8.4L5 16l8.4-2.6z' fill='%23fff'/%3E%3C/svg%3E"
+    />
+    <script>
+      // Set the theme before first paint so the page never flashes the wrong colours.
+      (function () {
+        var theme = null;
+        try {
+          theme = localStorage.getItem('spark-calc.theme');
+        } catch (e) {}
+        if (theme !== 'light' && theme !== 'dark') {
+          theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:wght@400;500&family=Google+Sans+Flex:wght@400;500&display=swap"
+    />
+    <link rel="stylesheet" href="styles.css" />
+    <script type="module" src="js/app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#form-root">Skip to the inputs</a>
+
+    <header class="bar" id="bar">
+      <a class="brand" href="./">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M16 3l3.1 9.9L29 16l-9.9 3.1L16 29l-3.1-9.9L3 16l9.9-3.1z" />
+        </svg>
+        <span>Spark Config Calculator</span>
+      </a>
+    </header>
+
+    <main class="work">
+      <h1 class="visually-hidden">Size your Spark executors</h1>
+      <div id="failure" class="failure" role="alert" hidden>
+        <p>Something went wrong while working this out.</p>
+        <button type="button" class="tonal-button" id="failure-reset">Reset to the starting values</button>
+      </div>
+      <aside id="form-root" class="panel inputs" aria-label="Inputs" tabindex="-1"></aside>
+      <div id="stage-root"></div>
+      <div id="inspector-root"></div>
+    </main>
+
+    <nav class="panes" aria-label="Sections">
+      <button type="button" data-pane-button="inputs">Inputs</button>
+      <button type="button" data-pane-button="picture">Picture</button>
+      <button type="button" data-pane-button="details">Details</button>
+    </nav>
+
+    <footer class="foot" aria-label="Credits and notes">
+      <span class="foot-credit">
+        Built by <a href="https://www.jeromerajan.com" target="_blank" rel="noopener">Jerome Rajan</a>
+        <span class="foot-sep" aria-hidden="true">·</span>
+        <a href="https://github.com/datasherlock/spark-config-calculator" target="_blank" rel="noopener">GitHub</a>
+      </span>
+      <span class="foot-note">Checked against Apache Spark <span data-spark-version></span> docs</span>
+      <span class="foot-note">GB and MB mean GiB and MiB (Spark’s <code>g</code> and <code>m</code>)</span>
+      <span class="foot-note">Not affiliated with the Apache Software Foundation</span>
+    </footer>
+
+    <dialog id="about" class="dialog about-dialog" aria-labelledby="about-title">
+      <header class="dialog-head">
+        <h2 id="about-title">How it works</h2>
+        <button type="button" class="icon-button" data-close aria-label="Close">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
+          </svg>
+        </button>
+      </header>
+      <div class="about-body">
+        <h3>The method</h3>
+        <ol class="steps">
+          <li>
+            <strong>What a node can give.</strong> Use the real limit from your cluster if you have it. Until then the tool
+            assumes 75% of node memory, the most the Spark docs suggest giving to Spark.
+          </li>
+          <li>
+            <strong>Executors per node.</strong> Cores a node offers, divided by cores per executor. The plan always
+            keeps one task per core. Whether YARN holds other jobs to that depends on its resource calculator: counting
+            memory only, it keeps adding executors until the memory is gone. The tool shows what YARN would allow, and
+            says which way of counting suits the workload you describe.
+          </li>
+          <li>
+            <strong>Room for each executor.</strong> Node memory divided by executors per node. On YARN this is rounded
+            down to a multiple of the container step, because YARN rounds every request up to one.
+          </li>
+          <li>
+            <strong>The heap.</strong> A container holds the heap, the non-heap overhead (10% of the heap, at least 384
+            MB), plus any off-heap and Python memory. The tool picks the largest heap that still fits.
+          </li>
+          <li>
+            <strong>The driver’s seat.</strong> One node also holds the driver, or on YARN in client mode a small
+            Application Master. That node gets fewer executors.
+          </li>
+          <li>
+            <strong>Inside the heap.</strong> Spark sets 300 MB aside, gives 60% of the rest to execution and storage, and
+            protects half of that for cached data.
+          </li>
+        </ol>
+
+        <h3>On Google Cloud</h3>
+        <p>
+          “Google Cloud” means Managed Service for Apache Spark on clusters, the product that was called Dataproc. It
+          runs YARN, so the method above applies. Three things differ. Executors scale with load unless you switch
+          that off. Shuffles start at 1000 partitions. And the YARN limits of a node are fixed when the cluster is
+          created, so a job can only change Spark settings. The serverless service is not covered: it has no nodes to
+          size.
+        </p>
+
+        <h3>Does the workload fit?</h3>
+        <p>
+          With a data size, the page compares what the largest task needs with what a task is sure of and the most it
+          can take. It counts how many times the cluster must fill with tasks to read the data. It gives a time only
+          if you enter a task time you measured, because nothing in the documentation predicts one. It does not give
+          a chance of running out of memory: that depends on the query, and any number would be invented.
+        </p>
+
+        <h3>Left out on purpose</h3>
+        <ul class="left-out">
+          <li>
+            <strong>G1 garbage collector flag.</strong> Already the default since Spark 4.0, which runs on JDK 17.
+          </li>
+          <li>
+            <strong>Turning on adaptive query execution.</strong> Already on by default since Spark 3.2.
+          </li>
+          <li>
+            <strong>“Always 5 cores per executor” and “keep one core for the OS”.</strong> Neither is in the Spark
+            documentation. The tool uses a 2 to 5 convention for cores and says so; you can hold cores back yourself
+            under Cluster, More.
+          </li>
+          <li>
+            <strong>Driver memory copied from executor memory.</strong> Nothing in the docs supports it. The driver stays
+            at the value you set.
+          </li>
+        </ul>
+
+        <h3>What it cannot know</h3>
+        <p>
+          How much memory a job needs depends on its data and its queries. The docs’ own advice is to measure: cache a
+          sample and read its size on the Storage page of the Spark UI. Treat these numbers as a sound first run, then
+          adjust from what the UI shows.
+        </p>
+        <h3>Terms, in plain words</h3>
+        <div id="about-terms" class="term-chips"></div>
+
+        <p class="about-links">
+          <a href="https://spark.apache.org/docs/latest/tuning.html" target="_blank" rel="noopener">Spark tuning guide</a>
+          <a href="https://github.com/datasherlock/spark-config-calculator" target="_blank" rel="noopener">Source on GitHub</a>
+          <a href="https://github.com/datasherlock/spark-config-calculator/issues" target="_blank" rel="noopener">Report a problem</a>
+          <a href="https://www.jeromerajan.com" target="_blank" rel="noopener">Built by Jerome Rajan</a>
+        </p>
+      </div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <noscript><p class="noscript">This calculator needs JavaScript to run.</p></noscript>
+  </body>
+</html>

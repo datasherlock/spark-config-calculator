@@ -1,8 +1,3 @@
-/cluster.py
-/flagged
-/sparkconf
-/*pycache*
-.venv
-.venv*
-*__pycache__*
-elements/__pycache__/__init__.cpython-312.pyc
+.DS_Store
+node_modules/
+*.log
