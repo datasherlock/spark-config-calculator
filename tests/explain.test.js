@@ -867,3 +867,114 @@ test('with a cache on, every text gives the share a full cache leaves, and nothi
   const tight = checkOf({ dataGb: 250, skew: 5, cacheData: true, executorCount: 39 }, 'task-tight');
   if (tight) assert.match(tight.text, /once the cache is full/);
 });
+
+test('driver blockers: driver cores and Application Master above maxAllocMb offer real fixes', () => {
+  // Driver requesting more cores than a node offers.
+  const noCores = checkOf({ deployMode: 'cluster', driverCores: 32 }, 'driver-no-cores');
+  assert.ok(noCores);
+  assert.equal(noCores.level, 'error');
+  assert.match(noCores.text, /32 cores/);
+  assert.deepEqual(noCores.fix?.patch, { deployMode: 'client' });
+  assert.equal(explain({ deployMode: 'cluster', driverCores: 32, ...noCores.fix?.patch }).result.blockers.length, 0);
+
+  // Driver requesting more cores than yarn.scheduler.maximum-allocation-vcores.
+  const maxVcores = checkOf({ deployMode: 'cluster', maxAllocVcores: 4, driverCores: 5 }, 'driver-above-max-vcores');
+  assert.ok(maxVcores);
+  assert.equal(maxVcores.level, 'error');
+  assert.match(maxVcores.text, /4 cores/);
+  assert.deepEqual(maxVcores.fix?.patch, { deployMode: 'client' });
+  assert.equal(explain({ deployMode: 'cluster', maxAllocVcores: 4, driverCores: 5, ...maxVcores.fix?.patch }).result.blockers.length, 0);
+
+  // Application Master above yarn.scheduler.maximum-allocation-mb in client mode: fix raises maxAllocMb, never suggests client mode.
+  // Executor request (450 + 384 = 834 MB) fits in 850 MB, while the AM (512 + 384 = 896 MB) does not.
+  const amBlocked = checkOf({ maxAllocMb: 850, executorMemMb: 450 }, 'driver-no-fit');
+  assert.ok(amBlocked);
+  assert.equal(amBlocked.level, 'error');
+  assert.match(amBlocked.title, /Application Master/);
+  assert.match(amBlocked.text, /container limit of 850 MB/);
+  assert.deepEqual(amBlocked.fix?.patch, { maxAllocMb: null });
+  assert.equal(explain({ maxAllocMb: 850, executorMemMb: 450, ...amBlocked.fix?.patch }).result.blockers.length, 0);
+
+  // Cluster mode driver above maxAllocMb names container limit, and above usableMemMb names what a node offers.
+  const driverCap = checkOf({ deployMode: 'cluster', maxAllocMb: 2048, driverMemMb: 4096 }, 'driver-no-fit');
+  assert.match(driverCap?.text ?? '', /container limit of 2,048 MB/);
+  assert.deepEqual(driverCap?.fix?.patch, { deployMode: 'client' });
+  const driverNode = checkOf({ deployMode: 'cluster', driverMemMb: 65536 }, 'driver-no-fit');
+  assert.match(driverNode?.text ?? '', /49,152 MB a node offers/);
+  assert.deepEqual(driverNode?.fix?.patch, { deployMode: 'client' });
+});
+
+test('cache-full consistency across join checks, fixes, task-tight and diagram parts', () => {
+  // #em=2048&d=500&sk=10&ca=1&p=32: typical shuffle partition (192 MB) exceeds cache.taskShareMb (131 MB), so never claim a join is safe.
+  const skewed = checkOf({ executorMemMb: 2048, dataGb: 500, skew: 10, cacheData: true, maxPartitionMb: 32 }, 'shuffle-memory');
+  assert.ok(skewed);
+  assert.doesNotMatch(skewed.text, /join is safe/);
+  assert.match(skewed.text, /a typical partition is still too large for a task/);
+
+  // #em=2048&d=500&ca=1: task-memory fix accounts for the full cache (32 MB -> 96 MB <= 131 MB) and clears task-memory.
+  const smallHeap = { executorMemMb: 2048, dataGb: 500, cacheData: true };
+  const smallTaskMem = checkOf(smallHeap, 'task-memory');
+  assert.equal(smallTaskMem?.fix?.patch.maxPartitionMb, 32);
+  const afterSmall = explain({ ...smallHeap, ...smallTaskMem?.fix?.patch });
+  assert.equal(afterSmall.checks.some((c) => c.id === 'task-memory'), false);
+  assert.ok((afterSmall.result.workload?.taskNeedMb ?? Infinity) <= (afterSmall.result.workload?.cache?.taskShareMb ?? 0));
+
+  // #d=500&ca=1&p=600: task-memory fix targets cache.taskShareMb (256 MB -> 768 MB <= 815 MB) so it clears both checks.
+  const bigSplit = { dataGb: 500, cacheData: true, maxPartitionMb: 600 };
+  const bigTaskMem = checkOf(bigSplit, 'task-memory');
+  assert.equal(bigTaskMem?.fix?.patch.maxPartitionMb, 256);
+  const afterBig = explain({ ...bigSplit, ...bigTaskMem?.fix?.patch });
+  assert.equal(afterBig.checks.some((c) => c.id === 'task-memory' || c.id === 'cache-squeezes-tasks'), false);
+
+  // #d=500&ca=1&p=200: task-tight reports cache.guaranteedMb (408 MB) and cache.taskShareMb (815 MB).
+  const tight = checkOf({ dataGb: 500, cacheData: true, maxPartitionMb: 200 }, 'task-tight');
+  assert.ok(tight);
+  assert.match(tight.text, /408 MB/);
+  assert.match(tight.text, /815 MB/);
+
+  // #d=500&ca=1&p=300: tasks part does not say "which fits" when 900 MB exceeds the 815 MB cache-full share.
+  const tasksPart = partOf({ dataGb: 500, cacheData: true, maxPartitionMb: 300 }, 'tasks');
+  assert.ok(tasksPart);
+  assert.doesNotMatch(tasksPart.text, /which fits/);
+  assert.match(tasksPart.text, /is more than that share/);
+
+  // Off-heap part notes that task and cache fit checks count on-heap memory only.
+  assert.match(partOf({ offHeapMb: 2048 }, 'offheap')?.text ?? '', /on-heap execution and storage memory only/);
+});
+
+test('heap-over-32g fix never jumps a manual heap higher when automatic sizing stays over 32 GB', () => {
+  // #nc=8&nm=256&em=40960: automatic heap at 2 cores/executor would be 43.6 GB (4 cores = 86.4 GB), so the fix must reduce executorCores too.
+  const base = { nodeCores: 8, nodeMemGb: 256, executorMemMb: 40960 };
+  const over = checkOf(base, 'heap-over-32g');
+  assert.ok(over?.fix?.patch);
+  assert.equal(over.fix.patch.executorCores, 1);
+  assert.equal(over.fix.patch.executorMemMb, null);
+  const fixed = explain({ ...base, ...over.fix.patch });
+  assert.ok((fixed.result.executor?.heapMb ?? Infinity) < 32768);
+  assert.equal(fixed.checks.some((c) => c.id === 'heap-over-32g'), false);
+
+  // When letting the tool pick memory DOES bring heap under 32 GB, keep that simpler fix.
+  const simple = checkOf({ executorMemMb: 40960 }, 'heap-over-32g');
+  assert.deepEqual(simple?.fix?.patch, { executorMemMb: null });
+
+  // When even 1 core per executor stays over 32 GB, omit the fix instead of offering a broken one.
+  const huge = checkOf({ nodeCores: 4, nodeMemGb: 256, executorMemMb: 40960 }, 'heap-over-32g');
+  assert.equal(huge?.fix, undefined);
+});
+
+test('Google Cloud single worker note and minExecutors citation', () => {
+  const single = checkOf({ ...GCP_DEFAULTS, workers: 1 }, 'gcp-single-worker');
+  assert.ok(single);
+  assert.equal(single.level, 'info');
+  assert.deepEqual(single.fix?.patch, { workers: 2 });
+  assert.ok(single.sources.includes('asGroupBoundsApi'));
+  assert.equal(PART_FOR_CHECK['gcp-single-worker'], 'cluster');
+  assert.equal(checkOf({ ...GCP_DEFAULTS, workers: 2 }, 'gcp-single-worker'), undefined);
+  assert.equal(checkOf({ workers: 1 }, 'gcp-single-worker'), undefined);
+
+  // minExecutors reason does not claim an uncited 60-second idle timeout.
+  const minExec = settingOf({ dynamicAllocation: true, minExecutors: 2 }, 'spark.dynamicAllocation.minExecutors');
+  assert.ok(minExec);
+  assert.doesNotMatch(minExec.why, /60 seconds/);
+  assert.ok(minExec.sources.includes('dynamicAllocation'));
+});

@@ -506,3 +506,20 @@ test('red flags: the copied commands start with one comment line per warning', (
   for (const line of added) assert.match(line, /^# Warning from the calculator: .+\.$/);
   for (const line of added) assert.doesNotMatch(line, /[—–]|\.\.$/);
 });
+
+test('worked answer: driver taking multiple seats, singular 1 core, and Kubernetes step 3 inputs', () => {
+  // Large cluster driver taking 3 executor seats on its node.
+  const bigDriver = derivation(evaluate({ deployMode: 'cluster', driverMemMb: 32768 }));
+  assert.match(bigDriver[4]?.detail ?? '', /The driver takes 3 seats\./);
+  assert.doesNotMatch(bigDriver[4]?.detail ?? '', /takes one seat/);
+
+  // Singular "1 core" in Step 2 on a 1-core node.
+  const oneCore = derivation(evaluate({ nodeCores: 1, nodeMemGb: 8 }));
+  assert.equal(oneCore[1]?.detail, '1 core ÷ 1 core each');
+
+  // Kubernetes Step 3 points to an input that is visible on Kubernetes instead of YARN-only limits.
+  const k8sSteps = derivation(evaluate({ manager: 'k8s' }));
+  assert.deepEqual(k8sSteps[2]?.inputs, ['executorMemMb']);
+  const yarnSteps = derivation(evaluate());
+  assert.deepEqual(yarnSteps[2]?.inputs, ['minAllocMb', 'maxAllocMb']);
+});

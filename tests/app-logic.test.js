@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_INPUTS, calculate } from '../js/engine.js';
+import { diffInputRows } from '../js/compare.js';
 import { buildChecks, buildSettings } from '../js/explain.js';
 import {
   CLUSTER_HEADER,
@@ -741,4 +742,28 @@ test('the Application Master does not offer driver memory, the driver does', () 
   for (const id of PART_IDS) {
     if (id !== 'driver') assert.deepEqual(inputsForPart(id, inputsWith()), INPUTS_FOR_PART[id]);
   }
+});
+
+test('Google Cloud cluster command notes single-node mode when workers is 1', () => {
+  const single = dataprocCluster(calculate(inputsWith({ manager: 'gcp', workers: 1 })), false);
+  assert.match(single, /at least 2 workers/);
+  assert.match(single, /--single-node/);
+  const two = dataprocCluster(calculate(inputsWith({ manager: 'gcp', workers: 2 })), false);
+  assert.doesNotMatch(two, /--single-node/);
+});
+
+test('side-by-side compare hides fields that apply to no setup and marks inapplicable cells empty', () => {
+  // Hidden stale data/YARN fields that apply to neither setup are skipped completely.
+  const staleA = inputsWith({ manager: 'k8s', calculator: 'dominant', maxPartitionMb: 64 });
+  const staleB = inputsWith({ manager: 'k8s', calculator: 'default', maxPartitionMb: 128 });
+  assert.deepEqual(diffInputRows([staleA, staleB]), []);
+
+  // Comparing default YARN vs default Kubernetes only reports the platform, not YARN-only defaults.
+  const yarnVsK8s = diffInputRows([inputsWith(), inputsWith({ manager: 'k8s' })]);
+  assert.deepEqual(yarnVsK8s.map((row) => row.label), ['Runs on']);
+
+  // A non-default YARN setting shows up against Kubernetes with an empty cell on the K8s side.
+  const customYarn = diffInputRows([inputsWith({ maxAllocMb: 16384 }), inputsWith({ manager: 'k8s' })]);
+  const maxRow = customYarn.find((row) => row.label === 'Largest container YARN allows');
+  assert.deepEqual(maxRow?.values, ['16384 MB', '']);
 });

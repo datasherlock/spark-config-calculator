@@ -260,6 +260,9 @@ export function dataprocCluster(result, includeAssumed) {
     '# Creates a cluster that matches this plan. Cluster properties are fixed once the cluster exists.',
     `# Workers: ${r.nodeCores} vCPUs and ${inputs.nodeMemGb} GB each. Put a machine type of that size in place of MACHINE_TYPE.`,
     "# IMAGE_VERSION: 2.2 or later. The plan relies on that image's defaults.",
+    ...(r.workers < 2
+      ? ['# Note: standard clusters require at least 2 workers (--num-workers=2 or more). For one machine, use --single-node instead.']
+      : []),
     ...clusterNotes(result, left).map((note) => `# ${note}`),
   ];
   if (assumed.length) {

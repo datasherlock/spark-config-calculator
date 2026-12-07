@@ -693,6 +693,26 @@ export const SOURCES = {
     url: `${SPARK_DOCS}configuration.html#application-properties`,
     quote: 'Limit of total size of serialized results of all partitions for each Spark action (e.g. collect) in bytes.',
   },
+  dynamicAllocationRequiresShuffle: {
+    kind: 'spark',
+    title: 'Configuration: spark.dynamicAllocation.enabled',
+    url: `${SPARK_DOCS}configuration.html#dynamic-allocation`,
+    quote:
+      'This requires one of the following conditions: 1) enabling external shuffle service through spark.shuffle.service.enabled, or 2) enabling shuffle tracking through spark.dynamicAllocation.shuffleTracking.enabled',
+  },
+  dynamicAllocationInitial: {
+    kind: 'spark',
+    title: 'Configuration: spark.dynamicAllocation.initialExecutors',
+    url: `${SPARK_DOCS}configuration.html#dynamic-allocation`,
+    quote:
+      'If --num-executors (or spark.executor.instances) is set and larger than this value, it will be used as the initial number of executors.',
+  },
+  offHeapEnabled: {
+    kind: 'spark',
+    title: 'Configuration: spark.memory.offHeap.enabled',
+    url: `${SPARK_DOCS}configuration.html#memory-management`,
+    quote: 'If off-heap memory use is enabled, then spark.memory.offHeap.size must be positive.',
+  },
   // The autoscaling simulator keeps its citations in its own file.
   ...AUTOSCALE_SOURCES,
 };

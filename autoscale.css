@@ -43,6 +43,7 @@
   padding: 10px 12px 12px;
   border-radius: 14px;
   background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 .as-group-head {
   display: flex;
@@ -51,11 +52,10 @@
 }
 .as-group-head h3,
 .as-group-title {
-  color: var(--faint);
-  font-size: 11.5px;
+  color: var(--muted);
+  font-size: 12.5px;
   font-weight: 500;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: 0;
 }
 .as-group-title {
   padding: 2px 0;
@@ -82,6 +82,11 @@
 }
 .as-row.is-changed .row-label {
   color: var(--primary);
+  font-weight: 500;
+}
+.as-row.is-changed .as-control {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 55%, transparent);
+  background: color-mix(in srgb, var(--primary) 6%, var(--surface));
 }
 .as-control {
   width: 96px;
@@ -142,9 +147,10 @@
 
 .as-figure {
   margin: 0;
-  padding: 8px 10px 8px;
+  padding: 10px 12px;
   border-radius: 16px;
   background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 .as-chart {
   position: relative;
@@ -175,17 +181,22 @@
   stroke: var(--faint);
   stroke-width: 1;
   stroke-dasharray: 4 4;
+  opacity: 0.75;
 }
 .as-bound-label {
   fill: var(--faint);
 }
+.as-area {
+  pointer-events: none;
+}
 .as-bar {
-  fill: color-mix(in srgb, var(--warn) 28%, transparent);
-  stroke: color-mix(in srgb, var(--warn) 70%, transparent);
+  fill: color-mix(in srgb, var(--warn) 22%, transparent);
+  stroke: color-mix(in srgb, var(--warn) 68%, transparent);
   stroke-width: 1;
 }
 .as-bar-label {
   fill: var(--warn);
+  font-weight: 500;
 }
 .as-workers {
   fill: none;
@@ -198,6 +209,7 @@
   fill: var(--primary);
   stroke: var(--surface-2);
   stroke-width: 2;
+  transition: r 0.16s var(--ease-fast, ease);
 }
 .as-dot.is-still {
   fill: var(--surface-2);
@@ -219,14 +231,16 @@
   bottom: 9%;
   border-radius: 10px;
   cursor: pointer;
-  transition: background-color 0.15s var(--ease);
+  transition:
+    background-color 0.15s var(--ease-fast, ease),
+    box-shadow 0.15s var(--ease-fast, ease);
 }
 .as-column:hover {
   background: color-mix(in srgb, var(--primary) 6%, transparent);
 }
 .as-column[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--primary) 12%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 35%, transparent);
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+  box-shadow: inset 0 2px 0 0 var(--primary);
 }
 .as-column:focus-visible {
   outline: 2px solid var(--primary);

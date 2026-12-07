@@ -271,9 +271,10 @@ export const DEFAULT_INPUTS = Object.freeze({
  * @property {number} poolMb       all execution and storage memory, over all executors
  * @property {number} heldMb       on one executor, cached blocks that execution cannot push out once the cache is full
  * @property {number} taskShareMb  the most one task can take with that much held by the cache
+ * @property {number} guaranteedMb memory a task is sure of (1 / 2N) once that much is held by the cache
  * @property {FitLevel} level
  *
- * @typedef {'no-cores' | 'above-max-vcores' | 'no-fit' | 'heap-too-small' | 'above-max-alloc' | 'driver-no-fit' | 'no-executors'} BlockerId
+ * @typedef {'no-cores' | 'above-max-vcores' | 'no-fit' | 'heap-too-small' | 'above-max-alloc' | 'driver-no-cores' | 'driver-above-max-vcores' | 'driver-no-fit' | 'no-executors'} BlockerId
  * @typedef {{ id: BlockerId }} Blocker
  *
  * @typedef {Object} Result
@@ -581,9 +582,19 @@ function layOut(inputs, r) {
 
   const driver = planDriver(inputs, r);
   result.driver = driver;
-  if (driver && (driver.containerMb > r.usableMemMb || driver.requestMb > r.maxAllocMb)) {
-    result.executor = executor;
-    return block('driver-no-fit');
+  if (driver) {
+    if (driver.cores > r.usableCores) {
+      result.executor = executor;
+      return block('driver-no-cores');
+    }
+    if (r.onYarn && driver.cores > r.maxAllocVcores) {
+      result.executor = executor;
+      return block('driver-above-max-vcores');
+    }
+    if (driver.containerMb > r.usableMemMb || driver.requestMb > r.maxAllocMb) {
+      result.executor = executor;
+      return block('driver-no-fit');
+    }
   }
 
   /**
@@ -720,6 +731,10 @@ function layOut(inputs, r) {
     const poolMb = placed * executor.regions.unifiedMb;
     // Source: tuning.html. Execution evicts storage only until storage is down to its protected part.
     const cacheHeldMb = Math.min(executor.regions.storageMb, cacheNeedMb / placed);
+    const cacheTaskShareMb = (executor.regions.unifiedMb - cacheHeldMb) / r.executorCores;
+    const cacheGuaranteedMb = cacheTaskShareMb / 2;
+    const effectiveShareMb = inputs.cacheData ? cacheTaskShareMb : executor.taskShareMb;
+    const effectiveGuaranteedMb = inputs.cacheData ? cacheGuaranteedMb : guaranteedMb;
     result.workload = {
       dataMb,
       splitMb,
@@ -728,7 +743,7 @@ function layOut(inputs, r) {
       taskNeedMb,
       taskShareMb: executor.taskShareMb,
       fits: taskNeedMb <= executor.taskShareMb,
-      largestSafeSplitMb: Math.floor(executor.taskShareMb / inputs.expansion),
+      largestSafeSplitMb: Math.floor(effectiveShareMb / inputs.expansion),
       partitionsPerCore: readPartitions / taskCores,
       guaranteedMb,
       shufflePartitionMb,
@@ -736,8 +751,12 @@ function layOut(inputs, r) {
       worstNeedMb,
       aqeSplitsSkew,
       worstStage: shuffleNeedMb > taskNeedMb ? 'shuffle' : 'scan',
-      level: levelFor(worstNeedMb, guaranteedMb, executor.taskShareMb),
-      levelInJoin: levelFor(aqeSplitsSkew ? Math.max(taskNeedMb, shufflePartitionMb * inputs.expansion) : worstNeedMb, guaranteedMb, executor.taskShareMb),
+      level: levelFor(worstNeedMb, effectiveGuaranteedMb, effectiveShareMb),
+      levelInJoin: levelFor(
+        aqeSplitsSkew ? Math.max(taskNeedMb, shufflePartitionMb * inputs.expansion) : worstNeedMb,
+        effectiveGuaranteedMb,
+        effectiveShareMb,
+      ),
       scanRounds,
       shuffleRounds: Math.ceil(result.parallelism.shufflePartitions / taskCores),
       scanSeconds: inputs.taskSeconds != null ? scanRounds * inputs.taskSeconds : null,
@@ -747,7 +766,8 @@ function layOut(inputs, r) {
             protectedMb,
             poolMb,
             heldMb: cacheHeldMb,
-            taskShareMb: (executor.regions.unifiedMb - cacheHeldMb) / r.executorCores,
+            taskShareMb: cacheTaskShareMb,
+            guaranteedMb: cacheGuaranteedMb,
             level: levelFor(cacheNeedMb, protectedMb, poolMb),
           }
         : null,

@@ -1,6 +1,7 @@
 // @ts-check
 /** Saved scenarios: a small panel that opens from the top bar. */
 import { createSegmented, h, icon, reconcile } from './dom.js';
+import { int, plural, size } from './format.js';
 import { MAX_SCENARIOS } from './store.js';
 
 /**
@@ -16,7 +17,7 @@ export function createScenarios(actions) {
   const label = h('span', { text: 'Scenarios' });
   const button = h(
     'button',
-    { type: 'button', class: 'text-button', popovertarget: 'scenario-panel', title: 'Save setups and compare them' },
+    { type: 'button', class: 'text-button', popovertarget: 'scenario-panel', title: 'Save setups and compare them', 'aria-label': 'Scenarios' },
     icon('bookmark'),
     label,
   );
@@ -67,7 +68,9 @@ export function createScenarios(actions) {
     panel,
     update(model) {
       const { scenarios, baseline } = model;
-      label.textContent = baseline ? `Compared with ${baseline.name}` : scenarios.length ? `Scenarios ${scenarios.length}` : 'Scenarios';
+      const text = baseline ? `Compared with ${baseline.name}` : scenarios.length ? `Scenarios ${scenarios.length}` : 'Scenarios';
+      label.textContent = text;
+      button.setAttribute('aria-label', text);
       empty.hidden = scenarios.length > 0;
       againstBlock.hidden = table.hidden = scenarios.length === 0;
       save.disabled = scenarios.length >= MAX_SCENARIOS;
@@ -90,7 +93,9 @@ export function createScenarios(actions) {
           const { layout, executor } = scenario.result;
           if (summary) {
             summary.textContent =
-              layout && executor ? `${layout.executors} × ${executor.cores} cores × ${(executor.heapMb / 1024).toFixed(1)} GB` : 'no layout';
+              layout && executor
+                ? `${scenario.inputs.dynamicAllocation ? 'Up to ' : ''}${int(layout.executors)} × ${plural(executor.cores, 'core')} × ${size(executor.heapMb)}`
+                : 'no layout';
           }
           remove?.setAttribute('aria-label', `Delete scenario ${scenario.name}`);
         },

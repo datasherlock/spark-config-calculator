@@ -188,15 +188,21 @@ export function createLead(actions) {
     }
     return button;
   };
-  const allInputs = h('button', {
-    type: 'button',
-    class: 'text-button lead-all',
-    title: 'Open the full list of inputs',
-    onclick: () => actions.openInputs(),
-  });
+  const allInputsLabel = h('span');
+  const allInputs = h(
+    'button',
+    {
+      type: 'button',
+      class: 'text-button lead-all',
+      title: 'Open the full list of inputs',
+      onclick: () => actions.openInputs(),
+    },
+    icon('tune'),
+    allInputsLabel,
+  );
   const ask = h(
     'div',
-    { class: 'lead-ask' },
+    { class: 'lead-ask', id: 'lead-ask', tabindex: '-1' },
     h('h2', { class: 'lead-label', text: 'Your cluster and job' }),
     sentence,
     h('p', { class: 'lead-more' }, allInputs, h('span', { class: 'lead-hint', text: 'or click any box in the picture to change it' })),
@@ -279,15 +285,22 @@ export function createLead(actions) {
     },
     assumedLabel,
   );
-  const spread = h('button', {
-    type: 'button',
-    class: 'status-item status-spread',
-    title: 'How the executor count adds up. Click for the reason.',
-    onclick: () => {
-      actions.selectPart('cluster');
-      actions.setUi({ pane: 'details' });
+  const spreadFull = h('span', { class: 'spread-full', 'aria-hidden': 'true' });
+  const spreadShort = h('span', { class: 'spread-short', 'aria-hidden': 'true' });
+  const spread = h(
+    'button',
+    {
+      type: 'button',
+      class: 'status-item status-spread',
+      title: 'How the executor count adds up. Click for the reason.',
+      onclick: () => {
+        actions.selectPart('cluster');
+        actions.setUi({ pane: 'details' });
+      },
     },
-  });
+    spreadFull,
+    spreadShort,
+  );
   const status = h('div', { class: 'status-line' }, warnings, assumed, spread);
   const blocked = h(
     'button',
@@ -357,7 +370,7 @@ export function createLead(actions) {
         exampleButtons[index]?.setAttribute('aria-pressed', String(matchesExample(example, inputs)));
       });
       const shown = FIELDS.filter((field) => !field.show || field.show(inputs)).length;
-      setText(allInputs, `All ${int(shown)} inputs`);
+      setText(allInputsLabel, `All ${int(shown)} inputs`);
       allInputs.setAttribute('aria-expanded', String(next.ui.inputs !== 'closed'));
 
       const ok = Boolean(plan && layout && usage);
@@ -370,9 +383,12 @@ export function createLead(actions) {
       executors.caption.textContent = inputs.dynamicAllocation || inputs.sharedCluster ? 'executors, up to' : 'executors';
       tweenNumber(cores.number, plan.cores, int);
       cores.caption.textContent = plan.cores === 1 ? 'core each' : 'cores each';
-      const heapParts = sizeParts(plan.heapMb);
-      tweenNumber(memory.number, heapParts.value, (n) => trim(n, heapParts.digits));
-      memory.unit.textContent = heapParts.unit;
+      // Tween in MB so crossing the 1024 MB boundary updates the unit synchronously without flashing wrong magnitudes.
+      tweenNumber(memory.number, plan.heapMb, (mb) => {
+        const parts = sizeParts(mb);
+        setText(memory.unit, parts.unit);
+        return trim(parts.value, parts.digits);
+      });
       const base = baseline?.result;
       if (baseline && base?.executor && base.layout) {
         executors.delta.textContent = deltaText(layout.executors, base.layout.executors, baseline.name, int);
@@ -381,11 +397,11 @@ export function createLead(actions) {
       } else {
         executors.delta.textContent = cores.delta.textContent = memory.delta.textContent = '';
       }
-      memoryMeter.detail.textContent = `${size(usage.memUsedMb)} of ${size(usage.memTotalMb)} · `;
+      memoryMeter.detail.textContent = `${size(usage.memUsedMb)}/${size(usage.memTotalMb)} · `;
       memoryMeter.el.title = `${plural(r.workers, 'node')} × ${size(r.usableMemMb)} offered to ${r.onYarn ? 'YARN' : 'pods'} = ${size(usage.memTotalMb)}. The nodes have ${size(r.workers * r.ramMb)} in all.`;
       memoryMeter.share.textContent = percent(usage.memUsedMb, usage.memTotalMb);
       memoryMeter.fill.style.transform = `scaleX(${Math.min(1, usage.memUsedMb / usage.memTotalMb)})`;
-      coreMeter.detail.textContent = `${int(usage.coresUsed)} of ${int(usage.coresTotal)} · `;
+      coreMeter.detail.textContent = `${int(usage.coresUsed)}/${int(usage.coresTotal)} · `;
       coreMeter.share.textContent = percent(usage.coresUsed, usage.coresTotal);
       coreMeter.fill.style.transform = `scaleX(${Math.min(1, usage.coresUsed / usage.coresTotal)})`;
       coreMeter.el.classList.toggle('is-over', usage.coresUsed > usage.coresTotal);
@@ -404,7 +420,9 @@ export function createLead(actions) {
       setText(assumedLabel, assumedText(assumedKeys.length));
       const spreadText = executorSpread(result);
       spread.hidden = !spreadText;
-      setText(spread, spreadText ?? '');
+      setText(spreadFull, spreadText ?? '');
+      setText(spreadShort, spreadText ? spreadText.replace(/\s*nodes?\s*×\s*/g, '×') : '');
+      if (spreadText) spread.setAttribute('aria-label', `${spreadText}. Click for how the executor count adds up.`);
     },
   };
 }

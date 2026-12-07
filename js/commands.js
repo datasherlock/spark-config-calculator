@@ -14,6 +14,58 @@ import { kindOf, rankedWarnings, warningLine, withWarnings } from './summary.js'
 const CLUSTER_TAB = 'cluster';
 
 /**
+ * Renders one command line as syntax-tinted inline spans without changing copied text.
+ * @param {string} line
+ * @returns {HTMLElement}
+ */
+function renderCodeLine(line) {
+  const warning = /^(# |<!-- )Warning from the calculator/.test(line);
+  if (warning) return h('span', { class: 'code-line is-warning', text: line });
+  const trimmed = line.trimStart();
+  if (trimmed.startsWith('#') || trimmed.startsWith('<!--')) {
+    return h('span', { class: 'code-line tok-comment', text: line });
+  }
+  const el = h('span', { class: 'code-line' });
+  // XML property tags (yarn-site.xml / capacity-scheduler.xml)
+  const xml = line.match(/^(\s*)(<\/?[a-zA-Z]+>)([^<]*)(<\/[a-zA-Z]+>)?$/);
+  if (xml) {
+    const [, indent = '', open = '', inner = '', close = ''] = xml;
+    const innerClass = open === '<name>' ? 'tok-key' : open === '<value>' ? 'tok-val' : '';
+    el.append(
+      indent,
+      h('span', { class: 'tok-tag', text: open }),
+      inner ? (innerClass ? h('span', { class: innerClass, text: inner }) : inner) : '',
+      close ? h('span', { class: 'tok-tag', text: close }) : '',
+    );
+    return el;
+  }
+  // spark-defaults.conf key + spaces + value
+  const conf = line.match(/^([a-z][a-zA-Z0-9._-]+)(\s+)(.+)$/);
+  if (conf && !trimmed.startsWith('spark-submit') && !trimmed.startsWith('gcloud')) {
+    const [, key = '', space = '', val = ''] = conf;
+    el.append(h('span', { class: 'tok-key', text: key }), space, h('span', { class: 'tok-val', text: val }));
+    return el;
+  }
+  // CLI tokens: flags, key=value, placeholders, continuation slash
+  const pattern = /(--[a-zA-Z0-9-]+)|([a-z][a-zA-Z0-9._-]+)=([^\s\\]+)|\b([A-Z][A-Z0-9_]{2,})\b|(\\$)/g;
+  let last = 0;
+  for (const match of line.matchAll(pattern)) {
+    const idx = match.index ?? 0;
+    if (idx > last) el.append(line.slice(last, idx));
+    const [full, flag, key, val, placeholder, slash] = match;
+    if (flag) el.append(h('span', { class: 'tok-flag', text: flag }));
+    else if (key && val !== undefined) {
+      el.append(h('span', { class: 'tok-key', text: key }), '=', h('span', { class: 'tok-val', text: val }));
+    } else if (placeholder) el.append(h('span', { class: 'tok-placeholder', text: placeholder }));
+    else if (slash) el.append(h('span', { class: 'tok-punct', text: slash }));
+    else el.append(full);
+    last = idx + full.length;
+  }
+  if (last < line.length) el.append(line.slice(last));
+  return el;
+}
+
+/**
  * @param {Actions} actions
  * @returns {{ el: HTMLDialogElement, open: () => void, update: (model: Model) => void }}
  */
@@ -34,7 +86,10 @@ export function createCommands(actions) {
   const code = h('code');
   const pre = h('pre', { class: 'code', tabindex: '0' }, code);
   const note = h('p', { class: 'code-note', hidden: true });
-  const copy = h('button', { type: 'button', class: 'filled-button' }, icon('copy'), 'Copy');
+  const copyIcon = icon('copy');
+  const copyText = h('span', { text: 'Copy' });
+  let copyTimer = 0;
+  const copy = h('button', { type: 'button', class: 'filled-button' }, copyIcon, copyText);
   const checkbox = h('input', { type: 'checkbox', id: 'include-defaults' });
   checkbox.addEventListener('change', () => actions.setUi({ includeDefaults: checkbox.checked }));
   const defaultsLabel = h('label', { class: 'checkbox', for: 'include-defaults' }, checkbox, 'Include defaults');
@@ -72,7 +127,18 @@ export function createCommands(actions) {
     if (event.target === el) el.close();
   });
   let text = '';
-  copy.addEventListener('click', () => actions.copy(text, 'Copied'));
+  copy.addEventListener('click', () => {
+    actions.copy(text, 'Copied');
+    window.clearTimeout(copyTimer);
+    setIcon(copyIcon, 'check');
+    copyText.textContent = 'Copied';
+    copy.classList.add('is-copied');
+    copyTimer = window.setTimeout(() => {
+      setIcon(copyIcon, 'copy');
+      copyText.textContent = 'Copy';
+      copy.classList.remove('is-copied');
+    }, 1800);
+  });
 
   /** @param {Check} check */
   const createAlert = (check) =>
@@ -130,11 +196,7 @@ export function createCommands(actions) {
     // What is shown is what Copy takes: the warnings as comment lines, then the commands.
     const shown = withWarnings(active.code, checks);
     if (shown !== text) {
-      code.replaceChildren(
-        ...shown.split('\n').map((line) =>
-          h('span', { class: /^(# |<!-- )Warning from the calculator/.test(line) ? 'code-line is-warning' : 'code-line', text: line }),
-        ),
-      );
+      code.replaceChildren(...shown.split('\n').map(renderCodeLine));
     }
     text = shown;
   }

@@ -3,22 +3,73 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Spark Config Calculator</title>
+    <title>Spark Config Calculator: Apache Spark Executor Sizing</title>
     <meta
       name="description"
-      content="Size Spark executors for a YARN or Kubernetes cluster. Every number comes with its reason and the line of the Spark documentation behind it."
+      content="Size Apache Spark executors for YARN, Google Cloud, and Kubernetes. Live memory diagram, config audit, autoscaling simulator, and 144 verified doc citations."
     />
-    <meta property="og:title" content="Spark Config Calculator" />
+    <link rel="canonical" href="https://datasherlock.github.io/spark-config-calculator/" />
+
+    <!-- Open Graph -->
+    <meta property="og:site_name" content="Spark Config Calculator" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:url" content="https://datasherlock.github.io/spark-config-calculator/" />
+    <meta property="og:title" content="Spark Config Calculator: Doc-Backed Apache Spark Executor Sizing" />
     <meta
       property="og:description"
-      content="Size Spark executors for your cluster, with the reason and the documentation behind every number."
+      content="Interactive Spark executor calculator for YARN, Google Cloud, and Kubernetes. Live heap breakdown, config audit, autoscaling simulator, and copy-ready commands."
     />
-    <meta property="og:type" content="website" />
+    <meta property="og:image" content="https://datasherlock.github.io/spark-config-calculator/assets/og-image.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Spark Config Calculator showing a 10-node YARN cluster sized to 39 executors of 4 cores and 10.9 GB heap, with a proportional executor memory diagram and verified Apache Spark 4.3.0 citations."
+    />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Spark Config Calculator: Doc-Backed Apache Spark Executor Sizing" />
+    <meta
+      name="twitter:description"
+      content="Size Apache Spark executors for YARN, Google Cloud, and Kubernetes. Live heap diagram, config audit, autoscaling simulator, and 144 verified doc citations."
+    />
+    <meta name="twitter:image" content="https://datasherlock.github.io/spark-config-calculator/assets/og-image.png" />
+    <meta
+      name="twitter:image:alt"
+      content="Spark Config Calculator showing a 10-node YARN cluster sized to 39 executors of 4 cores and 10.9 GB heap, with a proportional executor memory diagram and verified Apache Spark 4.3.0 citations."
+    />
+
+    <!-- Theme & Icons -->
     <meta name="color-scheme" content="light dark" />
-    <link
-      rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b57d0'/%3E%3Cpath d='M16 5l2.6 8.4L27 16l-8.4 2.6L16 27l-2.6-8.4L5 16l8.4-2.6z' fill='%23fff'/%3E%3C/svg%3E"
-    />
+    <meta name="theme-color" content="#f4f6f9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0c0e12" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="assets/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" sizes="180x180" />
+    <link rel="manifest" href="site.webmanifest" />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Spark Config Calculator",
+        "url": "https://datasherlock.github.io/spark-config-calculator/",
+        "description": "Size Apache Spark executors for YARN, Google Cloud, and Kubernetes with a live memory diagram, paste-and-audit config checker, autoscaling simulator, and 144 verified documentation citations.",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Any",
+        "isAccessibleForFree": true,
+        "license": "https://opensource.org/licenses/MIT",
+        "codeRepository": "https://github.com/datasherlock/spark-config-calculator",
+        "author": {
+          "@type": "Person",
+          "name": "Jerome Rajan",
+          "url": "https://www.jeromerajan.com"
+        }
+      }
+    </script>
     <script>
       // Set the theme before first paint so the page never flashes the wrong colours.
       (function () {
@@ -43,12 +94,15 @@
     <script type="module" src="js/app.js"></script>
   </head>
   <body>
-    <a class="skip-link" href="#form-root">Skip to the inputs</a>
+    <a class="skip-link" href="#lead-ask">Skip to cluster and job inputs</a>
 
     <header class="bar" id="bar">
       <a class="brand" href="./">
         <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-          <path d="M16 3l3.1 9.9L29 16l-9.9 3.1L16 29l-3.1-9.9L3 16l9.9-3.1z" />
+          <rect x="3" y="3" width="15" height="11.5" rx="2.75" />
+          <rect x="20.5" y="3" width="8.5" height="11.5" rx="2.75" opacity="0.58" />
+          <rect x="3" y="17" width="8.5" height="12" rx="2.75" opacity="0.44" />
+          <rect x="14" y="17" width="15" height="12" rx="2.75" opacity="0.86" />
         </svg>
         <span>Spark Config Calculator</span>
       </a>
@@ -80,7 +134,7 @@
         <span class="foot-sep" aria-hidden="true">·</span>
         <a href="https://github.com/datasherlock/spark-config-calculator" target="_blank" rel="noopener">GitHub</a>
       </span>
-      <span class="foot-note">Checked against Apache Spark <span data-spark-version></span> docs</span>
+      <span class="foot-note">Checked against Apache Spark <span data-spark-version>4.3.0</span> docs</span>
       <span class="foot-note">GB and MB mean GiB and MiB (Spark’s <code>g</code> and <code>m</code>)</span>
       <span class="foot-note">Not affiliated with the Apache Software Foundation</span>
     </footer>
@@ -173,6 +227,14 @@
           sample and read its size on the Storage page of the Spark UI. Treat these numbers as a sound first run, then
           adjust from what the UI shows.
         </p>
+
+        <h3>Keyboard shortcuts</h3>
+        <p>
+          <code>Ctrl+Z</code> / <code>Cmd+Z</code> to undo, <code>Ctrl+Shift+Z</code> / <code>Cmd+Shift+Z</code> to
+          redo, <code>Esc</code> to close a drawer or dialog, and arrow keys to move across segmented options or
+          autoscaling steps.
+        </p>
+
         <h3>Terms, in plain words</h3>
         <div id="about-terms" class="term-chips"></div>
 
@@ -185,7 +247,9 @@
       </div>
     </dialog>
 
-    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <dialog id="import-dialog" class="dialog import-dialog" aria-labelledby="import-title"></dialog>
+
+    <div id="toast" class="toast" popover="manual" role="status" aria-live="polite"></div>
     <noscript><p class="noscript">This calculator needs JavaScript to run.</p></noscript>
   </body>
 </html>

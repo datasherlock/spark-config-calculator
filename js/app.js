@@ -4,13 +4,16 @@ import { DEFAULT_INPUTS } from './engine.js';
 import { createAutoscale } from './autoscale-view.js';
 import { createCommands } from './commands.js';
 import { createCompare } from './compare.js';
-import { h, readStored, writeStored } from './dom.js';
+import { h, readStored, reducedMotion, writeStored } from './dom.js';
 import { displayValue, fieldFor, resolveText, sanitize } from './fields.js';
+import { plural } from './format.js';
 import { TERMS } from './glossary.js';
 import { createGlossary } from './glossary-view.js';
 import { changedFields } from './examples.js';
 import { clearFlash } from './flash.js';
 import { createForm } from './form.js';
+import { FORMAT_LABELS } from './import.js';
+import { createImportDialog } from './import-view.js';
 import { createInspector } from './inspector.js';
 import { createLead } from './lead.js';
 import { evaluate } from './model.js';
@@ -40,6 +43,7 @@ import { createToolbar } from './toolbar.js';
  * @typedef {import('./model.js').Pane} Pane
  * @typedef {import('./model.js').Ui} Ui
  * @typedef {import('./store.js').Scenario} Scenario
+ * @typedef {import('./import.js').ImportFinding} ImportFinding
  */
 
 const STORE = {
@@ -64,6 +68,8 @@ function byId(id) {
 const timeline = new History(window.location.hash.length > 1 ? decodeInputs(window.location.hash) : sanitize({}));
 /** @type {Scenario[]} */
 let scenarios = parseScenarios(readStored(STORE.scenarios));
+/** @type {ImportFinding[]} */
+let importedFindings = [];
 /** @type {string | null} */
 let baselineId = readStored(STORE.baseline);
 if (!scenarios.some((scenario) => scenario.id === baselineId)) baselineId = null;
@@ -128,6 +134,29 @@ function persistScenarios() {
 const toastRegion = byId('toast');
 let toastTimer = 0;
 
+function showToastLayer() {
+  try {
+    if (toastRegion.hasAttribute('popover') && !toastRegion.matches(':popover-open')) toastRegion.showPopover();
+  } catch {
+    // Older browsers without Popover API render the fixed toast region normally.
+  }
+}
+
+function hideToastLayer() {
+  try {
+    if (toastRegion.hasAttribute('popover') && toastRegion.matches(':popover-open')) toastRegion.hidePopover();
+  } catch {
+    // Ignore when Popover API is unavailable.
+  }
+}
+
+/** Clean link for sharing: keeps the hash setup, drops ?embed and tracking parameters. */
+function shareUrl() {
+  const url = new URL(window.location.href);
+  url.search = '';
+  return url.toString();
+}
+
 /**
  * @param {string} message
  * @param {{ label: string, run: () => void }} [action]
@@ -143,17 +172,20 @@ function toast(message, action) {
         text: action.label,
         onclick: () => {
           toastRegion.replaceChildren();
+          hideToastLayer();
           action.run();
         },
       }),
     );
   }
   toastRegion.replaceChildren(el);
+  showToastLayer();
   toastTimer = window.setTimeout(
     () => {
       el.classList.add('is-leaving');
       window.setTimeout(() => {
         if (el.isConnected) el.remove();
+        if (!toastRegion.childElementCount) hideToastLayer();
       }, 220);
     },
     action ? 6000 : 2600,
@@ -196,17 +228,20 @@ const actions = {
   undo() {
     const label = timeline.undo();
     if (label === null) return;
+    importedFindings = [];
     render();
     toast(`Undid: ${label}`, { label: 'Redo', run: actions.redo });
   },
   redo() {
     const label = timeline.redo();
     if (label === null) return;
+    importedFindings = [];
     render();
     toast(`Redid: ${label}`, { label: 'Undo', run: actions.undo });
   },
   reset() {
     if (timeline.push(sanitize({}), 'Reset everything')) {
+      importedFindings = [];
       render();
       toast('Everything is back to the starting values.', { label: 'Undo', run: actions.undo });
     }
@@ -232,6 +267,7 @@ const actions = {
     const scenario = scenarios.find((item) => item.id === id);
     if (!scenario) return;
     if (timeline.push(scenario.inputs, `Loaded scenario ${scenario.name}`)) {
+      importedFindings = [];
       render();
       toast(`Loaded scenario ${scenario.name}.`, { label: 'Undo', run: actions.undo });
     } else {
@@ -279,7 +315,7 @@ const actions = {
     autoscale.open();
   },
   copySummary() {
-    actions.copy(planSummary(evaluate(timeline.inputs), window.location.href), 'Summary copied: cluster, answer and link.');
+    actions.copy(planSummary(evaluate(timeline.inputs), shareUrl()), 'Summary copied: cluster, answer and link.');
   },
   revealInputs(group, keys) {
     ui = { ...ui, pane: 'inputs', inputs: ui.inputs === 'docked' ? 'docked' : 'open' };
@@ -303,7 +339,7 @@ const actions = {
     if (hadFocus) /** @type {HTMLElement | null} */ (document.querySelector('.lead-all'))?.focus();
   },
   copyLink() {
-    actions.copy(window.location.href, 'Link copied. It opens this exact setup.');
+    actions.copy(shareUrl(), 'Link copied. It opens this exact setup.');
   },
   copy(text, message) {
     const fallback = () => {
@@ -352,9 +388,44 @@ const scenarioViews = createScenarios(actions);
 const form = createForm(actions, timeline.inputs);
 const stage = createStage(actions);
 const lead = createLead(actions);
-const inspector = createInspector(actions);
+const inspector = createInspector(actions, {
+  getImportedFindings: () => importedFindings,
+  onDismissImported: () => {
+    importedFindings = [];
+    render();
+  },
+});
+const importer = createImportDialog(/** @type {HTMLDialogElement} */ (byId('import-dialog')), {
+  getInputs: () => timeline.inputs,
+  onApply: ({ patch, matched, findings, format }) => {
+    const before = timeline.inputs;
+    const after = sanitize({ ...before, ...patch });
+    const changed = changedFields(before, after);
+    const pushed = timeline.push(after, 'Audited pasted config');
+    importedFindings = findings;
+    const nextModel = buildModel();
+    const planIssues =
+      nextModel.now.result.blockers.length +
+      nextModel.now.checks.filter((check) => check.level !== 'info').length;
+    const pasteIssues = findings.filter((item) => item.level === 'warn').length;
+    const totalIssues = planIssues + pasteIssues;
+    if (findings.length > 0 || planIssues > 0) {
+      ui = { ...ui, tab: 'checks', pane: 'details' };
+    } else {
+      ui = { ...ui, tab: 'explain' };
+    }
+    render();
+    if (changed.length > 0) {
+      for (const view of [lead, stage, form]) view.flash(changed);
+    }
+    const base = `Audited ${plural(matched.length, 'setting')} from ${FORMAT_LABELS[format]}`;
+    const message = totalIssues > 0 ? `${base}: ${plural(totalIssues, 'issue')} found.` : `${base}.`;
+    toast(message, pushed ? { label: 'Undo', run: actions.undo } : undefined);
+  },
+});
 const about = /** @type {HTMLDialogElement} */ (byId('about'));
 const toolbar = createToolbar(actions, scenarioViews.button, {
+  openImport: () => importer.open(),
   openAbout: () => about.showModal(),
   toggleTheme: () => {
     const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -362,7 +433,7 @@ const toolbar = createToolbar(actions, scenarioViews.button, {
       root.dataset.theme = next;
       toolbar.syncTheme(next === 'dark');
     };
-    if (document.startViewTransition) document.startViewTransition(swap);
+    if (!reducedMotion() && document.startViewTransition) document.startViewTransition(swap);
     else swap();
     writeStored(STORE.theme, next);
   },
@@ -405,11 +476,23 @@ function render() {
 }
 
 byId('failure-reset').addEventListener('click', () => {
+  importedFindings = [];
   timeline.push(sanitize({}), 'Reset after an error');
   render();
 });
 
 // ---------- browser wiring ----------
+
+const skipLink = document.querySelector('.skip-link');
+skipLink?.addEventListener('click', (event) => {
+  event.preventDefault();
+  if (ui.inputs === 'docked') {
+    formRoot.focus();
+  } else {
+    const first = /** @type {HTMLElement | null} */ (document.querySelector('#lead-ask .blank, #lead-ask'));
+    first?.focus();
+  }
+});
 
 for (const button of paneButtons) {
   button.addEventListener('click', () => actions.setUi({ pane: /** @type {Pane} */ (button.dataset.paneButton) }));
@@ -436,7 +519,10 @@ window.addEventListener('keydown', (event) => {
 
 window.addEventListener('hashchange', () => {
   const shared = decodeInputs(window.location.hash);
-  if (timeline.push(shared, 'Opened a shared link')) render();
+  if (timeline.push(shared, 'Opened a shared link')) {
+    importedFindings = [];
+    render();
+  }
 });
 
 // Any term on the page, wherever it sits, opens its explanation.

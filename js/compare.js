@@ -1,15 +1,43 @@
 // @ts-check
 /** Side-by-side table of saved scenarios and the current setup. */
 import { h, icon } from './dom.js';
+import { DEFAULT_INPUTS } from './engine.js';
 import { FIELDS, displayValue, resolveText } from './fields.js';
 import { int, percent, size } from './format.js';
 import { MAX_SCENARIOS } from './store.js';
 
 /**
+ * @typedef {import('./engine.js').Inputs} Inputs
  * @typedef {import('./model.js').Model} Model
  * @typedef {import('./model.js').Actions} Actions
  * @typedef {import('./model.js').Evaluation} Evaluation
  */
+
+/**
+ * Input rows that meaningfully differ across the compared setups. Fields hidden in every setup
+ * are omitted, and a field hidden in some setups renders empty there and only appears when the
+ * visible setups disagree or carry a non-default value.
+ * @param {Inputs[]} list
+ * @returns {{ label: string, values: string[] }[]}
+ */
+export function diffInputRows(list) {
+  /** @type {{ label: string, values: string[] }[]} */
+  const out = [];
+  if (!list.length) return out;
+  const fallback = list[list.length - 1];
+  for (const field of FIELDS) {
+    const shown = list.map((inputs) => !field.show || field.show(inputs));
+    if (shown.every((visible) => !visible)) continue;
+    const values = list.map((inputs, index) => (shown[index] ? displayValue(field, inputs) : ''));
+    const visibleValues = values.filter((_, index) => shown[index]);
+    const visibleDiffers = visibleValues.some((value) => value !== visibleValues[0]);
+    const hasCustomVisible = list.some((inputs, index) => shown[index] && inputs[field.key] !== DEFAULT_INPUTS[field.key]);
+    if (!visibleDiffers && !(shown.some((visible) => !visible) && hasCustomVisible)) continue;
+    const labelInputs = list.find((_, index) => shown[index]) ?? fallback;
+    if (labelInputs) out.push({ label: resolveText(field.label, labelInputs), values });
+  }
+  return out;
+}
 
 /** @type {{ label: string, value: (e: Evaluation) => string }[]} */
 const RESULT_ROWS = [
@@ -144,14 +172,9 @@ export function createCompare(actions) {
     for (const row of RESULT_ROWS) addRow(row.label, columns.map((column) => row.value(column.evaluation)));
 
     addSection('Inputs that differ');
-    let differing = 0;
-    for (const field of FIELDS) {
-      const values = columns.map((column) => displayValue(field, column.evaluation.inputs));
-      if (values.every((value) => value === values[0])) continue;
-      differing++;
-      addRow(resolveText(field.label, model.now.inputs), values);
-    }
-    if (!differing) {
+    const diffRows = diffInputRows(columns.map((column) => column.evaluation.inputs));
+    for (const row of diffRows) addRow(row.label, row.values);
+    if (!diffRows.length) {
       rows.append(h('tr', null, h('td', { colspan: String(columns.length + 1), class: 'empty', text: 'Every input is the same.' })));
     }
 

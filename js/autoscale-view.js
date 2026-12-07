@@ -9,15 +9,17 @@ import {
   FIELD_GROUPS,
   LEFT_OUT,
   POLICY_FIELDS,
+  applyPolicyOverride,
   describeStep,
   fromPlan,
+  parsePolicyInput,
   sanitisePolicy,
   simulate,
   summarise,
   whenText,
 } from './autoscale.js';
 import { AUTOSCALE_SOURCES } from './autoscale-sources.js';
-import { h, icon } from './dom.js';
+import { h, icon, reducedMotion } from './dom.js';
 import { int, plural, size, trim } from './format.js';
 
 /**
@@ -220,19 +222,15 @@ export function createAutoscale(actions) {
     /** @param {number} value */
     const set = (value) => {
       if (!plan) return;
-      const next = { ...overrides, [field.key]: value };
-      const clean = sanitisePolicy(next, plan.defaults);
-      if (clean[field.key] === plan.defaults[field.key]) delete next[field.key];
-      else next[field.key] = clean[field.key];
-      overrides = next;
+      overrides = applyPolicyOverride(overrides, plan.defaults, field.key, value);
       render();
     };
     const note = h('p', { class: 'as-row-note', id: `${id}-note`, hidden: true, role: 'status' });
     input.setAttribute('aria-describedby', `${id}-note`);
     const range = `${fieldText(field.limits[0])} to ${int(field.limits[1])}`;
     input.addEventListener('input', () => {
-      const typed = Number(input.value.replace(',', '.'));
-      const usable = input.value.trim() !== '' && Number.isFinite(typed);
+      const typed = parsePolicyInput(input.value, field);
+      const usable = Number.isFinite(typed);
       if (usable) {
         // A change to the policy starts the walk again from the first evaluation.
         selected = 0;
@@ -398,11 +396,15 @@ export function createAutoscale(actions) {
     const narrow = window.innerWidth <= 860;
     const W = narrow ? Math.max(300, Math.min(720, window.innerWidth - 68)) : 720;
     const H = narrow ? 230 : window.innerHeight < 800 ? 170 : 224;
-    const left = 30;
-    const right = 68;
+    const lowest = current.primaryWorkers + current.secondaryMin;
+    const highest = current.primaryWorkers + current.secondaryMax;
+    const most = Math.max(highest, ...steps.map((step) => Math.max(step.workers, step.workersAfter)), 1);
+    const left = Math.max(30, Math.ceil(int(most).length * 6.8) + 10);
+    const boundChars = Math.max(`largest ${int(highest)}`.length, lowest === highest ? 0 : `smallest ${int(lowest)}`.length);
+    const right = Math.max(68, Math.ceil(boundChars * 6.2) + 10);
     const top = 16;
     const bottom = 58;
-    const plotW = W - left - right;
+    const plotW = Math.max(80, W - left - right);
     const plotH = H - top - bottom;
     const upCount = simulation.up.steps.length;
     const downCount = simulation.down.steps.length;
@@ -411,9 +413,6 @@ export function createAutoscale(actions) {
     /** @param {number} index  position in the combined list of evaluations */
     const centre = (index) => left + (index + (index >= upCount ? gap : 0) + 0.5) * column;
 
-    const lowest = current.primaryWorkers + current.secondaryMin;
-    const highest = current.primaryWorkers + current.secondaryMax;
-    const most = Math.max(highest, ...steps.map((step) => Math.max(step.workers, step.workersAfter)), 1);
     const scaleTop = most * 1.12;
     /** @param {number} workers */
     const y = (workers) => top + plotH - (workers / scaleTop) * plotH;
@@ -422,6 +421,18 @@ export function createAutoscale(actions) {
     const barHeight = (mb) => (mb / mostPending) * plotH * 0.86;
 
     const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'as-svg', focusable: 'false' });
+    svg.append(
+      s(
+        'defs',
+        {},
+        s(
+          'linearGradient',
+          { id: 'as-area-grad', x1: '0', y1: '0', x2: '0', y2: '1' },
+          s('stop', { offset: '0%', style: 'stop-color: var(--primary); stop-opacity: 0.14' }),
+          s('stop', { offset: '100%', style: 'stop-color: var(--primary); stop-opacity: 0' }),
+        ),
+      ),
+    );
 
     // Worker axis: a few light lines with their counts.
     const tick = Math.max(1, Math.ceil(most / 4));
@@ -432,16 +443,30 @@ export function createAutoscale(actions) {
       );
     }
 
+    // Worker step path and its soft gradient area fill.
+    let path = `M${left} ${y(simulation.start)}`;
+    steps.forEach((step, index) => {
+      path += ` H${centre(index)} V${y(step.workersAfter)}`;
+    });
+    path += ` H${W - right}`;
+    const areaPath = s('path', {
+      class: 'as-area',
+      d: `${path} V${top + plotH} H${left} Z`,
+      fill: 'url(#as-area-grad)',
+    });
+    svg.append(areaPath);
+
     // Policy limits.
-    for (const [value, name] of /** @type {const} */ ([
-      [highest, 'largest'],
-      [lowest, 'smallest'],
+    const lowestLabelY = lowest === highest ? y(lowest) + 3.5 : Math.max(y(lowest) + 3.5, y(highest) + 14.5);
+    for (const [value, name, labelY] of /** @type {const} */ ([
+      [highest, 'largest', y(highest) + 3.5],
+      [lowest, 'smallest', lowestLabelY],
     ])) {
       if (name === 'smallest' && lowest === highest) continue;
       svg.append(
         s('line', { class: 'as-bound', x1: left, x2: W - right, y1: y(value), y2: y(value) }),
         // Beside the plot, level with its line, clear of the worker line.
-        s('text', { class: 'as-bound-label', x: W - right + 5, y: y(value) + 3.5 }, `${name} ${int(value)}`),
+        s('text', { class: 'as-bound-label', x: W - right + 5, y: labelY }, `${name} ${int(value)}`),
       );
     }
 
@@ -452,24 +477,27 @@ export function createAutoscale(actions) {
       return `${value >= 100 ? int(value) : trim(value, 1)} ${unit}`;
     };
     const showValues = steps.every((step) => pendingText(step.readings.memory.pending).length * 5.8 + 6 <= column);
+    /** @type {{ el: SVGRectElement, index: number, cx: number }[]} */
+    const bars = [];
     steps.forEach((step, index) => {
       const pending = step.readings.memory.pending;
       if (pending <= 0) return;
       const height = Math.max(2, barHeight(pending));
       const width = Math.min(34, column * 0.5);
-      svg.append(s('rect', { class: 'as-bar', x: centre(index) - width / 2, y: top + plotH - height, width, height, rx: 3 }));
+      const cx = centre(index);
+      const bar = /** @type {SVGRectElement} */ (
+        s('rect', { class: 'as-bar', x: cx - width / 2, y: top + plotH - height, width, height, rx: 3 })
+      );
+      bars.push({ el: bar, index, cx });
+      svg.append(bar);
       if (showValues) {
-        svg.append(s('text', { class: 'as-bar-label', x: centre(index), y: top + plotH + 13, 'text-anchor': 'middle' }, pendingText(pending)));
+        svg.append(s('text', { class: 'as-bar-label', x: cx, y: top + plotH + 13, 'text-anchor': 'middle' }, pendingText(pending)));
       }
     });
 
     // Workers: flat until an evaluation, then a step to the new size.
-    let path = `M${left} ${y(simulation.start)}`;
-    steps.forEach((step, index) => {
-      path += ` H${centre(index)} V${y(step.workersAfter)}`;
-    });
-    path += ` H${W - right}`;
-    svg.append(s('path', { class: 'as-workers', d: path }));
+    const workersPath = /** @type {SVGPathElement} */ (s('path', { class: 'as-workers', d: path }));
+    svg.append(workersPath);
     steps.forEach((step, index) => {
       svg.append(
         s('circle', {
@@ -505,6 +533,37 @@ export function createAutoscale(actions) {
     );
 
     chartSvg.replaceChildren(svg);
+
+    // Subtle 60fps entrance motion on chart redraw, skipped when reduced motion is preferred.
+    if (!reducedMotion()) {
+      const easeOut = 'cubic-bezier(0.16, 1, 0.3, 1)';
+      if (typeof workersPath.getTotalLength === 'function' && typeof workersPath.animate === 'function') {
+        const length = workersPath.getTotalLength();
+        if (length > 0) {
+          workersPath.animate(
+            [
+              { strokeDasharray: `${length} ${length}`, strokeDashoffset: length },
+              { strokeDasharray: `${length} ${length}`, strokeDashoffset: 0 },
+            ],
+            { duration: 380, easing: easeOut },
+          );
+        }
+      }
+      if (typeof areaPath.animate === 'function') {
+        areaPath.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 380, easing: easeOut });
+      }
+      const baseline = top + plotH;
+      for (const bar of bars) {
+        if (typeof bar.el.animate !== 'function') continue;
+        bar.el.style.transformOrigin = `${bar.cx}px ${baseline}px`;
+        bar.el.animate([{ transform: 'scaleY(0)' }, { transform: 'scaleY(1)' }], {
+          duration: 280,
+          delay: Math.min(bar.index * 22, 220),
+          easing: easeOut,
+          fill: 'backwards',
+        });
+      }
+    }
 
     // One real button over each column, so every evaluation has a name, a focus ring and a click target.
     chartButtons.replaceChildren(
@@ -556,7 +615,18 @@ export function createAutoscale(actions) {
         ),
       ),
     );
-    if (announce) stepLines.scrollTop = 0;
+    if (announce) {
+      stepLines.scrollTop = 0;
+      if (!reducedMotion() && typeof stepLines.animate === 'function') {
+        stepLines.animate(
+          [
+            { opacity: 0, transform: 'translateY(4px)' },
+            { opacity: 1, transform: 'translateY(0)' },
+          ],
+          { duration: 160, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' },
+        );
+      }
+    }
   }
 
   let simulationUp = 0;

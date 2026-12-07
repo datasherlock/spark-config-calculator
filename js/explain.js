@@ -58,6 +58,7 @@ const SETUP_CHECKS = new Set([
   'calculator-advice',
   'ram-share',
   'cores-oversubscribed',
+  'gcp-single-worker',
 ]);
 
 /** The one sentence for a task that outgrows its share of the heap. */
@@ -265,12 +266,15 @@ export function buildSettings(result) {
         why:
           inputs.minExecutors === 0
             ? onGcp
-              ? 'Spark’s default. The platform starts a job with 2 executors on an autoscaling cluster and Spark adds more while tasks wait. It gives each one back after 60 seconds without work.'
-              : 'Spark’s default. The job starts with no executors, asks for more while tasks wait, and gives each one back after 60 seconds without work.'
+              ? 'Spark’s default. The platform starts a job with 2 executors on an autoscaling cluster and Spark adds more while tasks wait. It gives idle executors back when work slows down.'
+              : 'Spark’s default. The job starts with no executors, asks for more while tasks wait, and gives idle executors back when work slows down.'
             : `You chose this. Spark starts the job with this many and never goes below it.${
                 inputs.minExecutors > layout.executors ? ` It is held to the most Spark may request, ${int(layout.executors)}.` : ''
               }`,
-        sources: onGcp && inputs.minExecutors === 0 ? ['dynamicAllocationMin', 'asSparkStartsAtTwo'] : ['dynamicAllocationMin'],
+        sources:
+          onGcp && inputs.minExecutors === 0
+            ? ['dynamicAllocationMin', 'dynamicAllocation', 'asSparkStartsAtTwo']
+            : ['dynamicAllocationMin', 'dynamicAllocation'],
         isDefault: inputs.minExecutors === 0,
       },
       {
@@ -550,16 +554,61 @@ function listChecks(result) {
             : {}),
         });
         break;
-      case 'driver-no-fit':
+      case 'driver-no-cores':
         checks.push({
           id: blocker.id,
           level: 'error',
-          title: 'The driver does not fit on a node',
-          text: `The driver ${containerWord} is larger than the ${mbExact(r.usableMemMb)} a node offers. Lower the driver memory or run the driver where you submit the job.`,
-          sources: ['driverContainer'],
+          title: 'The driver needs more cores than a node offers',
+          text: `You asked for ${plural(inputs.driverCores, 'core')} for the driver, and a node offers ${trim(r.usableCores, 2)}.${
+            onYarn
+              ? ' YARN rejects a request that is larger than its largest node. It does so even when it counts memory only.'
+              : ''
+          }`,
+          sources: onYarn ? ['driverCores', 'yarnMaxVcores', 'yarnMaxPerNode'] : ['driverCores'],
           fix: { label: 'Run the driver where you submit', patch: { deployMode: 'client' } },
         });
         break;
+      case 'driver-above-max-vcores':
+        checks.push({
+          id: blocker.id,
+          level: 'error',
+          title: 'The driver asks for more cores than YARN allows',
+          text: `YARN rejects any container that asks for more than ${plural(r.maxAllocVcores, 'core')}. You asked for ${int(inputs.driverCores)} for the driver. It does so even when it counts memory only.`,
+          sources: ['driverCores', 'yarnMaxVcores'],
+          fix: { label: 'Run the driver where you submit', patch: { deployMode: 'client' } },
+        });
+        break;
+      case 'driver-no-fit': {
+        const isAm = driver?.kind === 'am';
+        const overMax = Boolean(driver && onYarn && driver.requestMb > r.maxAllocMb && driver.containerMb <= r.usableMemMb);
+        const limit = overMax ? r.maxAllocMb : r.usableMemMb;
+        if (isAm) {
+          checks.push({
+            id: blocker.id,
+            level: 'error',
+            title: 'The Application Master does not fit on a node',
+            text: overMax
+              ? `In client mode YARN starts an Application Master that asks for ${mbExact(driver.requestMb)}, above YARN’s container limit of ${mbExact(limit)}.`
+              : `In client mode YARN starts an Application Master that needs ${mbExact(driver?.containerMb ?? SPARK.amMemMb + SPARK.amMinOverheadMb)}, more than the ${mbExact(limit)} a node offers.`,
+            sources: overMax ? ['amMemory', 'amOverhead', 'yarnMaxAllocation'] : ['amMemory', 'amOverhead'],
+            ...(overMax && inputs.maxAllocMb != null
+              ? { fix: { label: 'Let the tool assume a whole node', patch: { maxAllocMb: null } } }
+              : {}),
+          });
+        } else {
+          checks.push({
+            id: blocker.id,
+            level: 'error',
+            title: 'The driver does not fit on a node',
+            text: overMax
+              ? `The driver asks for ${mbExact(driver?.requestMb ?? inputs.driverMemMb)}, above YARN’s container limit of ${mbExact(limit)}. Lower the driver memory or run the driver where you submit the job.`
+              : `The driver ${containerWord} is larger than the ${mbExact(limit)} a node offers. Lower the driver memory or run the driver where you submit the job.`,
+            sources: overMax ? ['driverContainer', 'yarnMaxAllocation'] : ['driverContainer'],
+            fix: { label: 'Run the driver where you submit', patch: { deployMode: 'client' } },
+          });
+        }
+        break;
+      }
       case 'no-executors':
         checks.push({
           id: blocker.id,
@@ -665,6 +714,17 @@ function listChecks(result) {
         sources: ['yarnMaxAllocation', 'yarnMaxVcores'],
       });
     }
+  }
+
+  if (onGcp && r.workers === 1) {
+    checks.push({
+      id: 'gcp-single-worker',
+      level: 'info',
+      title: 'A standard Google Cloud cluster needs at least 2 workers',
+      text: 'Managed Service for Apache Spark requires at least 2 primary workers for a standard cluster and for autoscaling. Use a single-node cluster if you only want one machine, or raise Worker nodes to at least 2.',
+      sources: ['asGroupBoundsApi'],
+      fix: { label: 'Use 2 worker nodes', patch: { workers: 2 } },
+    });
   }
 
   // Other jobs share the cluster: the queue decides how much of this plan the job gets.
@@ -928,10 +988,10 @@ function listChecks(result) {
         fewerTasks != null &&
         (() => {
           const after = calculate({ ...inputs, ...fewerTasks.patch }).workload;
-          return after != null && after.shuffleNeedMb <= after.taskShareMb;
+          return after != null && after.shuffleNeedMb <= (after.cache?.taskShareMb ?? after.taskShareMb);
         })();
       if (inputs.skew > 1) {
-        const typicalFits = typical * inputs.expansion <= workload.taskShareMb;
+        const typicalFits = typical * inputs.expansion <= shareMb;
         const tests = `${size(largest)} is over ${SPARK.skewFactor} × ${size(typical)} and over ${SPARK.skewThresholdMb} MB`;
         const join = workload.aqeSplitsSkew
           ? typicalFits
@@ -961,11 +1021,12 @@ function listChecks(result) {
         });
       }
     } else if (workload.fits && workload.level === 'tight' && !squeezed) {
+      const sureMb = workload.cache ? workload.cache.guaranteedMb : workload.guaranteedMb;
       checks.push({
         id: 'task-tight',
         level: 'info',
         title: 'Tasks fit, unless they all peak at once',
-        text: `The largest task needs about ${size(workload.worstNeedMb)}. With ${plural(r.executorCores, 'task')} running, each is sure of ${size(workload.guaranteedMb)} and can take up to ${size(workload.taskShareMb)} when the others use less${
+        text: `The largest task needs about ${size(workload.worstNeedMb)}. With ${plural(r.executorCores, 'task')} running, each is sure of ${size(sureMb)} and can take up to ${size(workload.taskShareMb)} when the others use less${
           workload.cache ? `, or ${size(shareMb)} once the cache is full` : ''
         }. Expect some spilling to disk under load.`,
         sources: ['taskMemoryShare'],
@@ -1066,7 +1127,22 @@ function listChecks(result) {
 function smallerExecutorFix(result) {
   const { inputs, resolved: r } = result;
   if (inputs.executorMemMb != null) {
-    return { fix: { label: 'Let the tool pick the memory', patch: { executorMemMb: null } } };
+    const auto = calculate({ ...inputs, executorMemMb: null });
+    if (auto.executor && auto.blockers.length === 0 && auto.executor.heapMb < SPARK.compressedPointerLimitMb) {
+      return { fix: { label: 'Let the tool pick the memory', patch: { executorMemMb: null } } };
+    }
+    for (let cores = r.executorCores - 1; cores >= 1; cores--) {
+      const trial = calculate({ ...inputs, executorCores: cores, executorMemMb: null });
+      if (trial.executor && trial.blockers.length === 0 && trial.executor.heapMb < SPARK.compressedPointerLimitMb) {
+        return {
+          fix: {
+            label: `Use ${plural(cores, 'core')} per executor (${size(trial.executor.heapMb)} each)`,
+            patch: { executorCores: cores, executorMemMb: null },
+          },
+        };
+      }
+    }
+    return {};
   }
   for (let cores = r.executorCores - 1; cores >= 1; cores--) {
     const trial = calculate({ ...inputs, executorCores: cores });

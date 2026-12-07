@@ -3,9 +3,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LIMITS,
+  POLICY_FIELDS,
+  applyPolicyOverride,
   decide,
   describeStep,
   fromPlan,
+  parsePolicyInput,
   readingsFor,
   roundUp,
   sanitisePolicy,
@@ -539,4 +542,41 @@ test('a policy whose smallest and largest size are equal is described as one siz
   );
   assert.ok(last.sources.includes('asNoScaleWhenEqual'));
   assert.doesNotMatch(lines.map((line) => line.text).join(' '), /10 to 10/);
+});
+
+test('parsePolicyInput handles thousands commas and decimal commas without turning 1,000 into 1', () => {
+  const field = (/** @type {import('../js/autoscale.js').PolicyKey} */ key) =>
+    must(POLICY_FIELDS.find((item) => item.key === key));
+
+  assert.equal(parsePolicyInput('1,000', field('primaryWorkers')), 1000);
+  assert.equal(parsePolicyInput('10,000', field('secondaryMax')), 10000);
+  assert.equal(parsePolicyInput('100,000', field('executors')), 100000);
+  assert.equal(parsePolicyInput('1,440', field('cooldownMin')), 1440);
+  assert.equal(parsePolicyInput('2,5', field('cooldownMin')), 2.5);
+  assert.equal(parsePolicyInput('0,05', field('scaleUpFactor')), 0.05);
+  assert.equal(parsePolicyInput('0,005', field('scaleUpFactor')), 0.005);
+  assert.equal(parsePolicyInput('1,5', field('joinMin')), 1.5);
+  assert.equal(Number.isNaN(parsePolicyInput('', field('primaryWorkers'))), true);
+  assert.equal(Number.isNaN(parsePolicyInput('abc', field('scaleUpFactor'))), true);
+});
+
+test('applyPolicyOverride clamps stored secondaryMin when secondaryMax drops so raising it never resurrects old values', () => {
+  let overrides = applyPolicyOverride({}, POLICY, 'secondaryMin', 6);
+  assert.equal(overrides.secondaryMin, 6);
+
+  // Lowering secondaryMax to 2 clamps secondaryMin to 2 in overrides as well.
+  overrides = applyPolicyOverride(overrides, POLICY, 'secondaryMax', 2);
+  assert.equal(overrides.secondaryMax, 2);
+  assert.equal(overrides.secondaryMin, 2);
+
+  // Raising secondaryMax back to 5 keeps secondaryMin at 2 (never jumps back to 5 or 6).
+  overrides = applyPolicyOverride(overrides, POLICY, 'secondaryMax', 5);
+  assert.equal(sanitisePolicy(overrides, POLICY).secondaryMin, 2);
+  assert.equal(sanitisePolicy(overrides, POLICY).secondaryMax, 5);
+
+  // Lowering secondaryMax to 0 drops secondaryMin since it now matches the default (0).
+  overrides = applyPolicyOverride(overrides, POLICY, 'secondaryMax', 0);
+  assert.equal('secondaryMin' in overrides, false);
+  overrides = applyPolicyOverride(overrides, POLICY, 'secondaryMax', 8);
+  assert.deepEqual(overrides, {});
 });

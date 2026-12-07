@@ -312,7 +312,7 @@ export function derivation(evaluation) {
   const perNode = {
     title: `${plural(layout.perNode, 'executor')} per node`,
     detail: byCores
-      ? `${trimCores(r.usableCores)} cores ÷ ${coresEach}`
+      ? `${trimCores(r.usableCores)} ${r.usableCores === 1 ? 'core' : 'cores'} ÷ ${coresEach}`
       : `${coresEach}. Memory runs out before cores: ${size(r.usableMemMb)} holds ${int(layout.perNode)}`,
     part: 'node',
     inputs: ['executorCores', 'calculator'],
@@ -331,7 +331,7 @@ export function derivation(evaluation) {
     title: `${size(executor.containerMb)} ${box} each`,
     detail: room,
     part: 'container',
-    inputs: ['minAllocMb', 'maxAllocMb'],
+    inputs: r.onYarn ? ['minAllocMb', 'maxAllocMb'] : ['executorMemMb'],
   };
 
   // 4. The heap inside it.
@@ -355,7 +355,8 @@ export function derivation(evaluation) {
   if (inputs.executorCount !== null && layout.executors !== layout.maxExecutors) {
     count = `Set by you. The cluster has room for ${int(layout.maxExecutors)}`;
   } else if (spread) {
-    count = `${spread}. The ${seat} takes one seat`;
+    const taken = layout.perNode - layout.onDriverNode;
+    count = `${spread}. The ${seat} takes ${taken === 1 ? 'one seat' : plural(taken, 'seat')}`;
   } else {
     count = `${plural(r.workers, 'node')} × ${int(layout.perNode)}${driver && !layout.sizedForDriver && layout.onDriverNode === layout.perNode ? `. The ${seat} fits beside them` : ''}`;
     if (layout.executors !== r.workers * layout.perNode) count = `The cluster has room for ${int(layout.maxExecutors)}`;

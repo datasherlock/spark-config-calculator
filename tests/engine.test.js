@@ -569,3 +569,48 @@ test('skew in a join: the level once adaptive execution has split the partition'
   // Split, but a typical partition is too large on its own: still over.
   assert.equal(run({ dataGb: 500, skew: 10, expansion: 30 }).workload?.levelInJoin, 'over');
 });
+
+test('driver cores exceeding a node or YARN maximum-allocation-vcores are blocked', () => {
+  // Cluster mode driver asking for 32 cores on 16-core nodes: refused on every platform.
+  for (const manager of /** @type {const} */ (['yarn', 'gcp', 'k8s'])) {
+    const blocked = run({ manager, deployMode: 'cluster', driverCores: 32 });
+    assert.equal(blocked.blockers[0]?.id, 'driver-no-cores', manager);
+    assert.equal(blocked.layout, null, manager);
+  }
+  // Single-node cluster mode is blocked too, instead of returning a layout.
+  const single = run({ workers: 1, deployMode: 'cluster', driverCores: 32 });
+  assert.equal(single.blockers[0]?.id, 'driver-no-cores');
+  assert.equal(single.layout, null);
+
+  // Cluster mode driver above yarn.scheduler.maximum-allocation-vcores: blocked on YARN/GCP, allowed on K8s.
+  assert.equal(run({ deployMode: 'cluster', maxAllocVcores: 4, driverCores: 5 }).blockers[0]?.id, 'driver-above-max-vcores');
+  assert.equal(run({ manager: 'gcp', deployMode: 'cluster', maxAllocVcores: 4, driverCores: 5 }).blockers[0]?.id, 'driver-above-max-vcores');
+  assert.equal(run({ manager: 'k8s', deployMode: 'cluster', maxAllocVcores: 4, driverCores: 5 }).blockers.length, 0);
+
+  // Client mode on YARN runs the driver off the cluster (Application Master uses 1 core).
+  assert.equal(run({ deployMode: 'client', driverCores: 32 }).blockers.length, 0);
+  assert.equal(run({ deployMode: 'client', maxAllocVcores: 4, driverCores: 5 }).blockers.length, 0);
+
+  // A driver using every core of one node fits on multi-node clusters, and hits no-executors on one node when cores are counted.
+  const fullNode = run({ deployMode: 'cluster', driverCores: 16 });
+  assert.equal(fullNode.blockers.length, 0);
+  assert.equal(fullNode.layout?.onDriverNode, 0);
+  assert.equal(run({ workers: 1, deployMode: 'cluster', driverCores: 16, calculator: 'dominant' }).blockers[0]?.id, 'no-executors');
+  assert.equal(run({ manager: 'k8s', workers: 1, deployMode: 'cluster', driverCores: 16 }).blockers[0]?.id, 'no-executors');
+});
+
+test('full cache adjusts guaranteed task share, level, join level and largest safe split', () => {
+  // #d=500&ca=1&p=200: 600 MB task need is above cache.guaranteedMb (407.7 MB) and below cache.taskShareMb (815.3 MB).
+  const tight = run({ dataGb: 500, cacheData: true, maxPartitionMb: 200 }).workload;
+  assert.ok(tight?.cache);
+  assert.ok(Math.abs(tight.cache.guaranteedMb - tight.cache.taskShareMb / 2) < 1e-9);
+  assert.equal(tight.level, 'tight');
+  assert.equal(tight.largestSafeSplitMb, Math.floor(tight.cache.taskShareMb / 3));
+
+  // #em=2048&d=500&sk=10&ca=1&p=32: typical shuffle partition (192 MB) exceeds cache.taskShareMb (131.1 MB).
+  const joinOver = run({ executorMemMb: 2048, dataGb: 500, skew: 10, cacheData: true, maxPartitionMb: 32 }).workload;
+  assert.ok(joinOver?.cache);
+  assert.equal(joinOver.aqeSplitsSkew, true);
+  assert.equal(joinOver.level, 'over');
+  assert.equal(joinOver.levelInJoin, 'over');
+});

@@ -4,12 +4,12 @@
  * The answer itself sits above it, in lead.js.
  * Every box is sized by the numbers, resizes as inputs change, and can be clicked for its reason.
  */
-import { createSegmented, h, icon, reconcile, setText, tweenNumber } from './dom.js';
+import { createSegmented, h, icon, pulse, reconcile, setText, tweenNumber } from './dom.js';
 import { EXAMPLES, matchesExample } from './examples.js';
 import { flash } from './flash.js';
 import { duration, int, plural, size, trim } from './format.js';
 import { PART_FOR_CHECK, nodeLoads } from './parts.js';
-import { derivation, jobChips } from './summary.js';
+import { derivation, jobChips, kindOf } from './summary.js';
 
 /**
  * @typedef {import('./model.js').Model} Model
@@ -25,13 +25,34 @@ const MAX_BLOCKS = 16;
 const MAX_CHIPS = 8;
 
 /**
- * A clickable, focusable region of the picture.
+ * Non-interactive wrapper for a diagram container that contains child controls.
+ * Pointer clicks on container whitespace still delegate via data-part; keyboard users activate its native header trigger.
  * @param {PartId} id
  * @param {string} className
  * @param {...import('./dom.js').Child} children
  */
-function part(id, className, ...children) {
-  return h('div', { class: `part ${className}`, dataset: { part: id }, role: 'button', tabindex: '0' }, ...children);
+function partGroup(id, className, ...children) {
+  return h('div', { class: `part part-group ${className}`, dataset: { part: id } }, ...children);
+}
+
+/**
+ * Native button inside a container header that selects that container part without nesting controls.
+ * @param {PartId} id
+ * @param {string} className
+ * @param {...import('./dom.js').Child} children
+ */
+function partTrigger(id, className, ...children) {
+  return h('button', { type: 'button', class: `part-trigger ${className}`.trim(), dataset: { part: id } }, ...children);
+}
+
+/**
+ * Native button for a leaf clickable region of the picture (blocks, leaf cells, gauges, tasks).
+ * @param {PartId} id
+ * @param {string} className
+ * @param {...import('./dom.js').Child} children
+ */
+function partLeaf(id, className, ...children) {
+  return h('button', { type: 'button', class: `part part-leaf ${className}`, dataset: { part: id } }, ...children);
 }
 
 /**
@@ -43,7 +64,7 @@ function chips(count, className) {
 }
 
 /**
- * A labelled cell of the executor box.
+ * A labelled leaf cell of the executor box.
  * @param {PartId} id
  * @param {string} tone
  * @param {string} name
@@ -51,14 +72,14 @@ function chips(count, className) {
  */
 function cell(id, tone, name, note) {
   const value = h('span', { class: 'cell-value' });
-  const el = part(
+  const el = partLeaf(
     id,
     `cell tone-${tone}`,
     h('span', { class: 'cell-name', text: name }),
     value,
     note ? h('span', { class: 'cell-note', text: note }) : null,
   );
-  return { el, value };
+  return { id, tone, name, el, value, trigger: /** @type {HTMLButtonElement | null} */ (null) };
 }
 
 /** @type {Record<FitLevel, string>} */
@@ -73,16 +94,19 @@ function gauge(id, title) {
   const verdict = h('span', { class: 'gauge-verdict' });
   const most = h('span', { class: 'gauge-most' });
   const sure = h('span', { class: 'gauge-sure' });
+  const markSure = h('span', { class: 'gauge-mark gauge-mark-sure' });
+  const markMost = h('span', { class: 'gauge-mark gauge-mark-most' });
   const need = h('span', { class: 'gauge-need' });
-  const track = h('div', { class: 'gauge-track', 'aria-hidden': 'true' }, most, sure, need);
+  const track = h('div', { class: 'gauge-track', 'aria-hidden': 'true' }, most, sure, markSure, markMost, need);
   const caption = h('span', { class: 'gauge-caption' });
-  const el = part(
+  const el = partLeaf(
     id,
     'gauge',
-    h('div', { class: 'gauge-head' }, h('span', { class: 'gauge-title', text: title }), verdict),
+    h('span', { class: 'gauge-head' }, h('span', { class: 'gauge-title', text: title }), verdict),
     track,
     caption,
   );
+  let lastVerdict = '';
   return {
     el,
     /**
@@ -95,15 +119,26 @@ function gauge(id, title) {
       if (!state) {
         setText(verdict, '');
         setText(caption, idle);
+        el.setAttribute('aria-label', `${title}. ${idle}`);
+        lastVerdict = '';
         return;
       }
       el.classList.add(LEVEL_CLASS[state.level]);
       const scale = Math.max(state.need, state.most) * 1.04 || 1;
-      most.style.transform = `scaleX(${state.most / scale})`;
-      sure.style.transform = `scaleX(${state.sure / scale})`;
-      need.style.transform = `scaleX(${state.need / scale})`;
-      setText(verdict, state.verdict);
+      const mostRatio = Math.min(1, Math.max(0, state.most / scale));
+      const sureRatio = Math.min(1, Math.max(0, state.sure / scale));
+      const needRatio = Math.min(1, Math.max(0, state.need / scale));
+      most.style.transform = `scaleX(${mostRatio})`;
+      sure.style.transform = `scaleX(${sureRatio})`;
+      need.style.transform = `scaleX(${needRatio})`;
+      markSure.style.left = `${(sureRatio * 100).toFixed(2)}%`;
+      markMost.style.left = `${(mostRatio * 100).toFixed(2)}%`;
+      if (setText(verdict, state.verdict) && lastVerdict && lastVerdict !== state.verdict) {
+        pulse(verdict, 'is-verdict-pop');
+      }
+      lastVerdict = state.verdict;
       setText(caption, state.caption);
+      el.setAttribute('aria-label', `${title}: ${state.verdict}. ${state.caption}`);
     },
   };
 }
@@ -114,6 +149,7 @@ function gauge(id, title) {
  */
 export function createStage(actions) {
   // ----- does the workload fit? -----
+  const fitTitle = h('h2', { text: 'Does the workload fit?' });
   const fitMeta = h('span', { class: 'tier-meta' });
   const taskGauge = gauge('tasks', 'Memory per task');
   const cacheGauge = gauge('storage', 'Cached data');
@@ -121,11 +157,11 @@ export function createStage(actions) {
   const roundsUnit = h('span', { class: 'rounds-unit' });
   const roundsTime = h('span', { class: 'rounds-time' });
   const roundsCaption = h('span', { class: 'gauge-caption' });
-  const rounds = part(
+  const rounds = partLeaf(
     'tasks',
     'gauge rounds',
-    h('div', { class: 'gauge-head' }, h('span', { class: 'gauge-title', text: 'Work to do' }), roundsTime),
-    h('div', { class: 'rounds-line' }, roundsValue, roundsUnit),
+    h('span', { class: 'gauge-head' }, h('span', { class: 'gauge-title', text: 'Work to do' }), roundsTime),
+    h('span', { class: 'rounds-line' }, roundsValue, roundsUnit),
     roundsCaption,
   );
   const gauges = h('div', { class: 'gauges' }, taskGauge.el, rounds, cacheGauge.el);
@@ -152,12 +188,13 @@ export function createStage(actions) {
   const fitTier = h(
     'div',
     { class: 'tier tier-fit' },
-    h('header', { class: 'tier-head' }, h('h2', { text: 'Does the workload fit?' }), jobChipList, fitMeta, fitPrompt),
+    h('header', { class: 'tier-head' }, fitTitle, jobChipList, fitMeta, fitPrompt),
     gauges,
   );
 
   // ----- node -----
   const nodeTitle = h('h2');
+  const nodeTrigger = partTrigger('node', 'tier-trigger', nodeTitle);
   const nodeMeta = h('span', { class: 'tier-meta' });
   const nodeChoice = createSegmented({
     label: 'Which node to show',
@@ -168,19 +205,38 @@ export function createStage(actions) {
   // The switch is where the count shows as "9 nodes and 1 more", so the step about the count lights it.
   nodeChoice.el.dataset.part = 'cluster';
   const nodeBox = h('div', { class: 'node-box' });
-  const nodeTier = part(
+  const nodeTier = partGroup(
     'node',
     'tier tier-node',
-    h('header', { class: 'tier-head' }, h('div', { class: 'tier-title' }, nodeTitle, nodeChoice.el), nodeMeta),
+    h('header', { class: 'tier-head' }, h('div', { class: 'tier-title' }, nodeTrigger, nodeChoice.el), nodeMeta),
     nodeBox,
   );
   const beamToExecutor = h('div', { class: 'beam', 'aria-hidden': 'true' });
 
   // ----- executor -----
   const executorMeta = h('span', { class: 'tier-meta' });
+  const executorTitle = partTrigger('container', 'tier-trigger', h('h2', { text: 'One executor' }));
   const heapValue = h('span', { class: 'box-value' });
   const unifiedValue = h('span', { class: 'box-value' });
-  const execution = cell('execution', 'execution', 'Execution', 'Shuffles, joins, sorts and aggregations');
+  const executionValue = h('span', { class: 'cell-value' });
+  const executionTrigger = partTrigger(
+    'execution',
+    'cell-trigger',
+    h('span', { class: 'cell-name', text: 'Execution' }),
+    executionValue,
+    h('span', { class: 'cell-note', text: 'Shuffles, joins, sorts and aggregations' }),
+  );
+  const taskChips = h('span', { class: 'task-chips', 'aria-hidden': 'true' });
+  const taskNote = h('span', { class: 'task-note' });
+  const tasks = partLeaf('tasks', 'tasks', taskChips, taskNote);
+  const execution = {
+    id: /** @type {PartId} */ ('execution'),
+    tone: 'execution',
+    name: 'Execution',
+    el: partGroup('execution', 'cell tone-execution', executionTrigger, tasks),
+    value: executionValue,
+    trigger: executionTrigger,
+  };
   const storage = cell('storage', 'storage', 'Storage', 'Cached data');
   const user = cell('user', 'user', 'Your objects', 'Your own data structures and Spark’s metadata');
   const reserved = cell('reserved', 'reserved', 'Reserved');
@@ -188,33 +244,38 @@ export function createStage(actions) {
   const offheap = cell('offheap', 'offheap', 'Off-heap');
   const python = cell('python', 'python', 'Python workers');
   const rounding = cell('rounding', 'idle', 'Rounding');
-  const taskChips = h('div', { class: 'task-chips' });
-  const taskNote = h('span', { class: 'task-note' });
-  const tasks = part('tasks', 'tasks', taskChips, taskNote);
-  execution.el.append(tasks);
   const shared = h(
     'span',
-    { class: 'shared', 'aria-hidden': 'true', title: 'Execution and storage borrow each other’s free space' },
+    { class: 'shared', 'aria-hidden': 'true', title: 'Dynamic boundary: execution and storage borrow each other’s free space' },
     icon('compare'),
   );
-  const unified = part(
+  const unifiedTrigger = partTrigger(
+    'unified',
+    'box-head-trigger',
+    h('span', { class: 'box-name', text: 'Execution and storage' }),
+    unifiedValue,
+  );
+  const unified = partGroup(
     'unified',
     'box box-unified',
-    h('div', { class: 'box-head' }, h('span', { class: 'box-name', text: 'Execution and storage' }), unifiedValue),
+    h('div', { class: 'box-head' }, unifiedTrigger),
     h('div', { class: 'box-row' }, execution.el, shared, storage.el),
   );
-  const heap = part(
+  const heapTrigger = partTrigger('heap', 'box-head-trigger', h('span', { class: 'box-name', text: 'JVM heap' }), heapValue);
+  const heap = partGroup(
     'heap',
     'box box-heap',
-    h('div', { class: 'box-head' }, h('span', { class: 'box-name', text: 'JVM heap' }), heapValue),
+    h('div', { class: 'box-head' }, heapTrigger),
     h('div', { class: 'box-row' }, unified, user.el, reserved.el),
   );
   const executorBox = h('div', { class: 'executor-box' }, heap, overhead.el, offheap.el, python.el, rounding.el);
-  const executorTier = part(
+  const sliverLegend = h('div', { class: 'sliver-legend', hidden: true, role: 'group', 'aria-label': 'Compact memory regions' });
+  const executorTier = partGroup(
     'container',
     'tier tier-executor',
-    h('header', { class: 'tier-head' }, h('h2', { text: 'One executor' }), executorMeta),
+    h('header', { class: 'tier-head' }, executorTitle, executorMeta),
     executorBox,
+    sliverLegend,
   );
 
   const blocked = h(
@@ -229,18 +290,12 @@ export function createStage(actions) {
   // ----- interaction -----
   /** @param {EventTarget | null} target */
   const partOf = (target) => {
-    if (!(target instanceof Element) || target.closest('button, .segmented')) return null;
+    if (!(target instanceof Element)) return null;
+    if (target.closest('.segmented, .example-chip, .job-chip')) return null;
     const node = target.closest('[data-part]');
     return node instanceof HTMLElement ? /** @type {PartId} */ (node.dataset.part) : null;
   };
   el.addEventListener('click', (event) => {
-    const id = partOf(event.target);
-    if (id) actions.selectPart(id);
-  });
-  el.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    if (!(event.target instanceof HTMLElement) || !event.target.matches('[data-part]')) return;
-    event.preventDefault();
     const id = partOf(event.target);
     if (id) actions.selectPart(id);
   });
@@ -252,13 +307,15 @@ export function createStage(actions) {
   /** @type {Map<string, Level>} */
   let flags = new Map();
   const paint = () => {
-    for (const node of Array.from(el.querySelectorAll('[data-part]'))) {
+    for (const node of Array.from(el.querySelectorAll('.part[data-part], .segmented[data-part], .sliver-chip[data-part]'))) {
       const id = /** @type {HTMLElement} */ (node).dataset.part ?? '';
       node.classList.toggle('is-selected', id === selected);
       node.classList.toggle('is-lit', id === lit);
-      const flag = flags.get(id);
-      if (flag) node.setAttribute('data-flag', flag);
-      else node.removeAttribute('data-flag');
+      if (node.classList.contains('part')) {
+        const flag = flags.get(id);
+        if (flag) node.setAttribute('data-flag', flag);
+        else node.removeAttribute('data-flag');
+      }
     }
   };
 
@@ -290,11 +347,14 @@ export function createStage(actions) {
       // While the worked answer is open, the step in view decides which part is outlined.
       selected = ui.part === 'answer' ? (derivation(now)[ui.step]?.part ?? null) : ui.part;
       flags = new Map();
+      const rankLevel = (/** @type {Level} */ lvl) => (lvl === 'error' ? 2 : lvl === 'warn' ? 1 : 0);
       for (const check of now.checks) {
         const id = PART_FOR_CHECK[check.id];
         if (!id) continue;
+        /** @type {Level} */
+        const level = check.level === 'error' || (check.level === 'warn' && kindOf(check) === 'memory') ? 'error' : check.level;
         const current = flags.get(id);
-        if (!current || (current === 'info' && check.level !== 'info')) flags.set(id, check.level);
+        if (!current || rankLevel(level) > rankLevel(current)) flags.set(id, level);
       }
       if (!plan || !layout || !usage) {
         paint();
@@ -307,6 +367,7 @@ export function createStage(actions) {
       gauges.hidden = !workload;
       fitPrompt.hidden = Boolean(workload);
       fitMeta.textContent = workload ? 'an estimate from sizes, not a forecast' : '';
+      fitTitle.title = workload ? 'An estimate from sizes, not a forecast' : '';
       jobChipList.hidden = !workload;
       reconcile(
         jobChipList,
@@ -331,27 +392,37 @@ export function createStage(actions) {
       });
       if (workload) {
         const stage = workload.worstStage === 'shuffle' ? 'after a shuffle' : 'while reading';
-        // A full cache leaves each task less. The gauge uses that smaller share, as the check does.
+        // A full cache leaves each task less, and guaranteed memory is half of that remaining share (1/2N).
         const most = workload.cache?.taskShareMb ?? workload.taskShareMb;
+        const sure = workload.cache
+          ? 'guaranteedMb' in workload.cache && typeof workload.cache.guaranteedMb === 'number'
+            ? workload.cache.guaranteedMb
+            : workload.cache.taskShareMb / 2
+          : workload.guaranteedMb;
         const over = workload.level === 'over' || workload.worstNeedMb > most;
+        const level = over ? 'over' : workload.worstNeedMb > sure ? 'tight' : 'fits';
+        const unskewedNeedMb = Math.max(workload.taskNeedMb, workload.shufflePartitionMb * inputs.expansion);
         // In a join, adaptive execution splits a skewed partition. A group-by or a window does not.
-        const splitInJoin = over && workload.aqeSplitsSkew && workload.levelInJoin !== 'over';
+        const splitInJoin = over && workload.aqeSplitsSkew && workload.levelInJoin !== 'over' && unskewedNeedMb <= most;
         taskGauge.set({
           need: workload.worstNeedMb,
-          sure: Math.min(workload.guaranteedMb, most),
+          sure,
           most,
-          level: over ? 'over' : workload.level,
-          verdict: splitInJoin ? 'Over in a group-by' : over ? 'Spills to disk' : workload.level === 'fits' ? 'Fits' : 'Tight',
+          level,
+          verdict: splitInJoin ? 'Over in a group-by' : over ? 'Spills to disk' : level === 'fits' ? 'Fits' : 'Tight',
           caption: splitInJoin
             ? `Largest task, ${stage}: ${size(workload.worstNeedMb)} of ${size(most)}. A join splits it. A group-by or a window spills to disk.`
-            : `Largest task, ${stage}: ${size(workload.worstNeedMb)}. It is guaranteed ${size(Math.min(workload.guaranteedMb, most))}, up to ${size(most)} ${workload.cache ? 'once the cache is full' : 'if other tasks use less'}.`,
+            : `Largest task, ${stage}: ${size(workload.worstNeedMb)}. Guaranteed ${size(sure)}, up to ${size(most)} ${workload.cache ? 'once the cache is full' : 'if other tasks use less'}.`,
         });
         tweenNumber(roundsValue, workload.scanRounds, int);
-        roundsUnit.textContent = workload.scanRounds === 1 ? 'round of tasks' : 'rounds of tasks';
+        const unitLabel = workload.scanRounds === 1 ? 'round of tasks' : 'rounds of tasks';
+        roundsUnit.textContent = unitLabel;
         roundsTime.textContent = workload.scanSeconds != null ? `≈ ${duration(workload.scanSeconds)}` : '';
-        roundsCaption.textContent = `${int(workload.readPartitions)} partitions, ${int(usage.taskCores)} at a time. ${
+        const roundsCaptionText = `${plural(workload.readPartitions, 'partition')}, ${int(usage.taskCores)} at a time. ${
           workload.scanSeconds != null ? 'Time is for the read only.' : 'For a time, add seconds per task.'
         }`;
+        roundsCaption.textContent = roundsCaptionText;
+        rounds.setAttribute('aria-label', `Work to do: ${int(workload.scanRounds)} ${unitLabel}. ${roundsCaptionText}`);
         const cache = workload.cache;
         cacheGauge.set(
           cache
@@ -376,7 +447,9 @@ export function createStage(actions) {
       const zoomDriver = Boolean(driver) && (ui.node === 'driver' || loads.length === 1);
       const zoomIndex = zoomDriver || !driver ? 0 : 1;
       const load = loads[zoomIndex] ?? { capacity: layout.perNode, used: layout.perNode, hasDriver: false };
-      nodeTitle.textContent = canChoose ? 'One of' : load.hasDriver ? `The node, with the ${driverName}` : 'One worker node';
+      const nodeHeading = canChoose ? 'Inside one worker' : load.hasDriver ? `The node, with the ${driverName}` : 'One worker node';
+      nodeTitle.textContent = nodeHeading;
+      nodeTrigger.setAttribute('aria-label', `${nodeHeading}: ${size(r.ramMb)} and ${plural(r.nodeCores, 'core')}. Explain this node`);
       nodeChoice.el.hidden = !canChoose;
       nodeChoice.setOptions([
         { value: 'typical', label: `${int(r.workers - 1)} ${r.workers - 1 === 1 ? 'node' : 'nodes'}` },
@@ -417,15 +490,36 @@ export function createStage(actions) {
         nodeBox,
         blocks,
         (block) => block.key,
-        () => part('node', 'block'),
+        () => partLeaf('node', 'block'),
         (blockEl, block) => {
           blockEl.dataset.part = partFor[block.kind];
           for (const kind of /** @type {const} */ (['executor', 'free', 'driver', 'idle', 'system'])) {
             blockEl.classList.toggle(`block-${kind}`, kind === block.kind);
           }
-          blockEl.classList.toggle('is-empty', block.mb <= 0);
+          const empty = block.mb <= 0;
+          blockEl.classList.toggle('is-empty', empty);
+          blockEl.inert = empty;
+          blockEl.setAttribute('aria-hidden', String(empty));
+          if (blockEl instanceof HTMLButtonElement) blockEl.disabled = empty;
           blockEl.style.flexGrow = String(Math.max(0, block.mb));
           const assumed = inputs.usableMemMb == null;
+          const pctText = assumed ? '25%, assumed' : `${trim((block.mb / r.ramMb) * 100, 0)}%, as set`;
+          if (block.kind === 'executor') {
+            blockEl.setAttribute(
+              'aria-label',
+              block.count > 1
+                ? `${int(block.count)} executors, ${size(block.mb)} total`
+                : `Executor container: ${plural(plan.cores, 'core')}, ${size(block.mb)}`,
+            );
+          } else if (block.kind === 'free') {
+            blockEl.setAttribute('aria-label', `Free executor slot: ${size(block.mb)}`);
+          } else if (block.kind === 'driver') {
+            blockEl.setAttribute('aria-label', `${driverName || 'Driver'}: ${size(block.mb)}`);
+          } else if (block.kind === 'idle') {
+            blockEl.setAttribute('aria-label', `Unused node memory: ${size(block.mb)}`);
+          } else {
+            blockEl.setAttribute('aria-label', `${onYarn ? 'Not for YARN' : 'Not for pods'}: ${size(block.mb)}, ${pctText}`);
+          }
           const signature = `${block.kind}|${block.count}|${plan.cores}|${Math.round(block.mb)}|${driverName}|${onYarn}|${assumed}`;
           if (blockEl.dataset.signature === signature) return;
           blockEl.dataset.signature = signature;
@@ -438,13 +532,14 @@ export function createStage(actions) {
                 : [
                     h(
                       'span',
-                      { class: 'core-chips' },
+                      { class: 'core-chips', 'aria-hidden': 'true' },
                       ...(plan.cores <= MAX_CHIPS
                         ? chips(plan.cores, 'core-chip')
                         : [h('span', { class: 'block-name', text: `${int(plan.cores)} cores` })]),
                     ),
                     h('span', { class: 'block-value', text: size(block.mb) }),
-                  ];
+                    plan.cores <= MAX_CHIPS ? h('span', { class: 'block-cores', text: plural(plan.cores, 'core') }) : null,
+                  ].filter((item) => item !== null);
           } else if (block.kind === 'free') {
             content = [h('span', { class: 'block-name', text: 'free' })];
           } else if (block.kind === 'driver') {
@@ -454,7 +549,7 @@ export function createStage(actions) {
             ];
           } else if (block.kind === 'idle') {
             content = [
-              h('span', { class: 'core-chips' }, ...chips(Math.min(block.count, MAX_CHIPS), 'core-chip is-idle')),
+              h('span', { class: 'core-chips', 'aria-hidden': 'true' }, ...chips(Math.min(block.count, MAX_CHIPS), 'core-chip is-idle')),
               h('span', { class: 'block-name', text: 'unused' }),
               h('span', { class: 'block-value', text: size(block.mb) }),
             ];
@@ -462,7 +557,7 @@ export function createStage(actions) {
             content = [
               h('span', { class: 'block-name', text: onYarn ? 'Not for YARN' : 'Not for pods' }),
               h('span', { class: 'block-value', text: size(block.mb) }),
-              h('span', { class: 'block-note', text: assumed ? '25%, assumed' : `${trim((block.mb / r.ramMb) * 100, 0)}%, as set` }),
+              h('span', { class: 'block-note', text: pctText }),
             ];
           }
           blockEl.replaceChildren(...content);
@@ -474,12 +569,16 @@ export function createStage(actions) {
       beamToExecutor.style.setProperty('--to', `${(Math.min(1, firstShare) * 100).toFixed(2)}%`);
 
       // Executor
-      executorMeta.textContent = `${size(plan.containerMb)} ${onYarn ? 'container' : 'pod'} · ${plural(plan.cores, 'core')}`;
+      const containerLabel = `${size(plan.containerMb)} ${onYarn ? 'container' : 'pod'} · ${plural(plan.cores, 'core')}`;
+      executorMeta.textContent = containerLabel;
+      executorTitle.setAttribute('aria-label', `One executor: ${containerLabel}. Explain container`);
       heap.style.flexGrow = String(plan.heapMb);
       heapValue.textContent = size(plan.heapMb);
+      heapTrigger.setAttribute('aria-label', `JVM heap: ${size(plan.heapMb)}`);
       unified.style.flexGrow = String(plan.regions.unifiedMb);
       unifiedValue.textContent = size(plan.regions.unifiedMb);
-      /** @type {[{ el: HTMLElement, value: HTMLElement }, number][]} */
+      unifiedTrigger.setAttribute('aria-label', `Execution and storage: ${size(plan.regions.unifiedMb)}`);
+      /** @type {[{ id: PartId, tone: string, name: string, el: HTMLElement, value: HTMLElement, trigger: HTMLButtonElement | null }, number][]} */
       const cells = [
         [execution, plan.regions.executionMb],
         [storage, plan.regions.storageMb],
@@ -490,11 +589,47 @@ export function createStage(actions) {
         [python, plan.pysparkMb],
         [rounding, plan.containerMb - plan.requestMb],
       ];
+      /** @type {{ id: PartId, tone: string, name: string, mb: number }[]} */
+      const slivers = [];
       for (const [item, mb] of cells) {
+        const empty = mb <= 0;
         item.el.style.flexGrow = String(Math.max(0, mb));
-        item.el.classList.toggle('is-empty', mb <= 0);
+        item.el.classList.toggle('is-empty', empty);
+        item.el.inert = empty;
+        item.el.setAttribute('aria-hidden', String(empty));
+        if (item.el instanceof HTMLButtonElement) item.el.disabled = empty;
+        const fullLabel = `${item.name}: ${size(mb)}`;
+        if (item.trigger) {
+          item.trigger.setAttribute('aria-label', fullLabel);
+          item.trigger.title = fullLabel;
+        } else {
+          item.el.setAttribute('aria-label', fullLabel);
+          item.el.title = fullLabel;
+        }
         setText(item.value, size(mb));
+        if (!empty && mb / plan.containerMb < 0.055) {
+          slivers.push({ id: item.id, tone: item.tone, name: item.name, mb });
+        }
       }
+      sliverLegend.hidden = slivers.length === 0;
+      reconcile(
+        sliverLegend,
+        slivers,
+        (s) => s.id,
+        (s) =>
+          h(
+            'button',
+            { type: 'button', class: `sliver-chip tone-${s.tone}`, dataset: { part: s.id } },
+            h('span', { class: 'sliver-dot', 'aria-hidden': 'true' }),
+            h('span', { class: 'sliver-name', text: s.name }),
+            h('span', { class: 'sliver-value' }),
+          ),
+        (chip, s) => {
+          const val = chip.querySelector('.sliver-value');
+          if (val) setText(val, size(s.mb));
+          chip.setAttribute('aria-label', `${s.name}: ${size(s.mb)}`);
+        },
+      );
 
       // Tasks. A skewed join makes one task far larger than the rest, so one chip stands for it
       // and the others show a usual task. Only what is over its share turns red.
@@ -521,9 +656,11 @@ export function createStage(actions) {
       });
       tasks.classList.toggle('has-data', Boolean(workload));
       tasks.classList.toggle('is-over', usualOver);
-      taskNote.textContent = workload
+      const taskSummary = workload
         ? `${plural(plan.cores, 'task')} · largest needs ${size(workload.worstNeedMb)} of ${size(share)}`
         : `${plural(plan.cores, 'task')} at once · ${size(plan.taskShareMb)} each`;
+      taskNote.textContent = taskSummary;
+      tasks.setAttribute('aria-label', `Tasks running on one executor: ${taskSummary}`);
 
       paint();
     },

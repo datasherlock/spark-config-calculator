@@ -6,7 +6,7 @@
 import { pulse, reducedMotion } from './dom.js';
 
 /** A little longer than the tint in styles.css takes to fade. */
-const FADE_MS = 2400;
+const FADE_MS = 950;
 
 /** @type {Set<Element>} */
 const still = new Set();

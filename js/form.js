@@ -1,7 +1,7 @@
 // @ts-check
 /** The inputs panel: compact rows, built once from fields.js and updated in place. */
 import { DEFAULT_INPUTS } from './engine.js';
-import { createSegmented, h, icon } from './dom.js';
+import { createSegmented, h, icon, reducedMotion } from './dom.js';
 import { flash } from './flash.js';
 import { GROUPS, NODE_PRESETS, fieldFor, resolveText, switchPlatform } from './fields.js';
 
@@ -24,6 +24,7 @@ const AUTO_VALUE = {
   usableMemMb: (result) => result.resolved.usableMemMb,
   usableCores: (result) => result.resolved.usableCores,
   maxAllocMb: (result) => result.resolved.maxAllocMb,
+  maxAllocVcores: (result) => result.resolved.maxAllocVcores,
   executorCores: (result) => result.resolved.executorCores,
   overheadFactor: (result) => result.resolved.overheadFactor,
   executorMemMb: (result) => result.executor?.heapMb ?? null,
@@ -440,8 +441,13 @@ export function createForm(actions, initial) {
     const section = h('section', { class: 'group', 'aria-labelledby': `group-${group.id}` }, head, primary);
 
     if (group.more.length) {
+      const visibleMore = (/** @type {Inputs} */ inputs) =>
+        group.more.filter((key) => {
+          const show = fieldFor(key).show;
+          return !show || show(inputs);
+        });
       const changedIn = (/** @type {Inputs} */ inputs) =>
-        group.more.filter((key) => inputs[key] !== DEFAULT_INPUTS[key]).length;
+        visibleMore(inputs).filter((key) => inputs[key] !== DEFAULT_INPUTS[key]).length;
       const more = h('div', { class: 'rows' });
       for (const key of group.more) {
         const view = fieldView(fieldFor(key), actions);
@@ -470,11 +476,18 @@ export function createForm(actions, initial) {
         panel.inert = !open;
       };
       toggle.addEventListener('click', () => setOpen(toggle.getAttribute('aria-expanded') !== 'true'));
-      setOpen(changedIn(initial) > 0);
-      openers.set(group.id, () => setOpen(true));
+      const hasVisible = visibleMore(initial).length > 0;
+      toggle.hidden = !hasVisible;
+      setOpen(hasVisible && changedIn(initial) > 0);
+      openers.set(group.id, () => {
+        if (!toggle.hidden) setOpen(true);
+      });
       views.push({
         el: toggle,
         update(model) {
+          const visible = visibleMore(model.now.inputs);
+          toggle.hidden = visible.length === 0;
+          if (toggle.hidden) setOpen(false);
           const changed = changedIn(model.now.inputs);
           count.textContent = changed ? `${changed} changed` : '';
         },
@@ -517,8 +530,9 @@ export function createForm(actions, initial) {
         .filter((row) => row instanceof HTMLElement && !row.hidden);
       // The section opens with a transition. Wait a frame so the rows have a place to scroll to.
       requestAnimationFrame(() => {
-        rows[rows.length - 1]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        rows[0]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        const behavior = reducedMotion() ? 'auto' : 'smooth';
+        rows[rows.length - 1]?.scrollIntoView({ block: 'nearest', behavior });
+        rows[0]?.scrollIntoView({ block: 'nearest', behavior });
         for (const row of rows) flash(row);
         const first = rows[0]?.querySelector('input');
         if (first instanceof HTMLElement) first.focus({ preventScroll: true });

@@ -102,6 +102,7 @@ export const PART_FOR_CHECK = {
   'yarn-limits-assumed': 'container',
   'shared-fixed-count': 'cluster',
   'shared-queue-limits': 'cluster',
+  'gcp-single-worker': 'cluster',
 };
 
 /**
@@ -373,7 +374,7 @@ export function describePart(id, evaluation) {
         size(executor.offHeapMb),
         'offheap',
         executor.offHeapMb > 0
-          ? `Memory Spark manages outside the JVM heap. It is added to the ${box}, so the heap is smaller to make room for it.`
+          ? `Memory Spark manages outside the JVM heap. It is added to the ${box}, so the heap is smaller to make room for it. Task and cache fit checks count on-heap execution and storage memory only.`
           : 'Off-heap memory is off. Set a size below to use it.',
         ['offHeap', 'containerSum'],
         ['spark.memory.offHeap.size', 'spark.memory.offHeap.enabled'],
@@ -410,7 +411,8 @@ export function describePart(id, evaluation) {
       /** @type {SourceId[]} */
       const sources = ['taskMemoryShare', 'tasksPerCore'];
       if (workload) {
-        text += ` Reading: one partition of ${size(workload.splitMb)} grows to about ${size(workload.taskNeedMb)} in memory, which ${workload.fits ? 'fits' : 'is more than that share'}. After a shuffle: the largest partition needs about ${size(workload.shuffleNeedMb)}, if the shuffle is as large as the input. The read has ${int(workload.readPartitions)} partitions, so the cluster fills with tasks ${int(workload.scanRounds)} ${workload.scanRounds === 1 ? 'time' : 'times'}${workload.scanSeconds != null ? `, about ${duration(workload.scanSeconds)} at the task time you gave` : ''}.`;
+        const readFits = workload.taskNeedMb <= (workload.cache?.taskShareMb ?? workload.taskShareMb);
+        text += ` Reading: one partition of ${size(workload.splitMb)} grows to about ${size(workload.taskNeedMb)} in memory, which ${readFits ? 'fits' : 'is more than that share'}. After a shuffle: the largest partition needs about ${size(workload.shuffleNeedMb)}, if the shuffle is as large as the input. The read has ${int(workload.readPartitions)} partitions, so the cluster fills with tasks ${int(workload.scanRounds)} ${workload.scanRounds === 1 ? 'time' : 'times'}${workload.scanSeconds != null ? `, about ${duration(workload.scanSeconds)} at the task time you gave` : ''}.`;
         sources.push('blockExpansion', 'fileSplitSize', 'fileSplitParallelism', 'timeNotPredicted');
       }
       return part('Tasks running at once', `${int(executor.cores)} per executor`, 'tasks', text, sources, [

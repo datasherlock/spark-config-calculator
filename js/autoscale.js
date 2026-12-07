@@ -393,6 +393,44 @@ export function sanitisePolicy(raw, defaults) {
 }
 
 /**
+ * Parses a number typed into a simulator input. Accepts English thousands separators (1,000)
+ * and a single decimal comma (0,05 or 1,5) for fractional fields.
+ * @param {string} raw
+ * @param {PolicyField} field
+ * @returns {number}
+ */
+export function parsePolicyInput(raw, field) {
+  const text = raw.trim();
+  if (text === '') return NaN;
+  if (field.whole) return Number(text.replace(/,/g, ''));
+  if (field.limits[1] >= 1000 && /^-?[1-9]\d{0,2}(,\d{3})+(\.\d*)?$/.test(text)) {
+    return Number(text.replace(/,/g, ''));
+  }
+  return Number(text.replace(',', '.'));
+}
+
+/**
+ * Applies one edited value to the user's overrides, keeping every stored override inside the
+ * sanitised policy (so lowering secondaryMax also lowers a stored secondaryMin) and dropping
+ * any override that now matches the plan default.
+ * @param {Partial<Record<PolicyKey, number>>} overrides
+ * @param {Policy} defaults
+ * @param {PolicyKey} key
+ * @param {number} value
+ * @returns {Partial<Record<PolicyKey, number>>}
+ */
+export function applyPolicyOverride(overrides, defaults, key, value) {
+  /** @type {Partial<Record<PolicyKey, number>>} */
+  const next = { ...overrides, [key]: value };
+  const clean = sanitisePolicy(next, defaults);
+  for (const k of /** @type {PolicyKey[]} */ (Object.keys(next))) {
+    if (clean[k] === defaults[k]) delete next[k];
+    else next[k] = clean[k];
+  }
+  return next;
+}
+
+/**
  * What YARN reports when the job asks for `executors` containers on `workers` nodes. This is the tool's
  * model, built from the page's definitions of allocated, available and pending (asAllocated, asAvailable,
  * asPending). Reserved is 0: the page has it in the formula but does not define it (asNotSimulatedReserved).

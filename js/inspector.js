@@ -3,7 +3,7 @@
  * The side panel. Three views of the same result:
  * Explain (the part of the picture that is selected), Checks (risks and fixes), Settings (every value and why).
  */
-import { createSegmented, h, icon, pulse, reconcile, setIcon, setText } from './dom.js';
+import { createSegmented, h, icon, pulse, reconcile, reducedMotion, setIcon, setText } from './dom.js';
 import { fieldFor, inputsForPart, inputsForSetting } from './fields.js';
 import { fieldView } from './form.js';
 import { TERM_FOR_PART } from './glossary.js';
@@ -20,6 +20,7 @@ import { setTermText } from './terms-link.js';
  * @typedef {import('./explain.js').Setting} Setting
  * @typedef {import('./dom.js').IconName} IconName
  * @typedef {import('./sources.js').SourceId} SourceId
+ * @typedef {import('./import.js').ImportFinding} ImportFinding
  */
 
 /** @type {Record<Check['level'], { icon: IconName, label: string }>} */
@@ -139,9 +140,10 @@ function checkCard(actions, current) {
 
 /**
  * @param {Actions} actions
+ * @param {{ getImportedFindings?: () => ImportFinding[], onDismissImported?: () => void }} [extras]
  * @returns {{ el: HTMLElement, update: (model: Model) => void }}
  */
-export function createInspector(actions) {
+export function createInspector(actions, extras = {}) {
   /** @type {Model | null} */
   let model = null;
   const checksNow = () => model?.now.checks ?? [];
@@ -228,9 +230,83 @@ export function createInspector(actions) {
   );
 
   // ----- Checks -----
+  const importedHead = h(
+    'div',
+    { class: 'imported-head' },
+    h('h3', { class: 'section-label imported-heading', text: 'From your pasted config' }),
+    h('button', {
+      type: 'button',
+      class: 'text-button imported-dismiss',
+      text: 'Dismiss',
+      onclick: () => extras.onDismissImported?.(),
+    }),
+  );
+  const importedList = h('ul', { class: 'checks imported-checks' });
+  const importedSection = h(
+    'section',
+    { class: 'imported-section', 'aria-label': 'From your pasted config', hidden: true },
+    importedHead,
+    importedList,
+  );
+  let importedSignature = '';
+
+  /**
+   * Renders one pasted-config finding in the Checks tab with optional copyable flag tip and doc links.
+   * @param {ImportFinding} finding
+   * @returns {HTMLElement}
+   */
+  const renderImportedFinding = (finding) => {
+    const level = LEVELS[finding.level];
+    const bodyChildren = [
+      h('span', { class: 'check-level', text: level.label }),
+      h('h4', { class: 'check-title', text: finding.title }),
+      h('p', { class: 'check-text', text: finding.text }),
+    ];
+    if (finding.tip) {
+      const tipText = finding.tip;
+      const copyIcon = icon('copy');
+      const copyLabel = h('span', { text: 'Copy' });
+      let copyTimer = 0;
+      const copyBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'text-button imported-tip-copy',
+          'aria-label': 'Copy suggested flag',
+          onclick: () => {
+            actions.copy(tipText, 'Suggested flag copied.');
+            window.clearTimeout(copyTimer);
+            setIcon(copyIcon, 'check');
+            copyLabel.textContent = 'Copied';
+            copyBtn.classList.add('is-copied');
+            copyTimer = window.setTimeout(() => {
+              setIcon(copyIcon, 'copy');
+              copyLabel.textContent = 'Copy';
+              copyBtn.classList.remove('is-copied');
+            }, 1400);
+          },
+        },
+        copyIcon,
+        copyLabel,
+      );
+      bodyChildren.push(h('div', { class: 'imported-tip' }, h('code', { text: tipText }), copyBtn));
+    }
+    if (finding.sources.length) {
+      bodyChildren.push(
+        h('details', { class: 'why' }, h('summary', null, 'Source', icon('chevron')), h('div', { class: 'why-sources' }, sourceList(finding.sources))),
+      );
+    }
+    return h(
+      'li',
+      { class: `check is-${finding.level}` },
+      h('span', { class: 'check-icon' }, icon(level.icon)),
+      h('div', { class: 'check-body' }, ...bodyChildren),
+    );
+  };
+
   const checkList = h('ul', { class: 'checks' });
   const noChecks = h('p', { class: 'empty', text: 'Nothing to flag for these inputs.' });
-  const checks = h('div', { class: 'inspector-view', id: 'view-checks' }, checkList, noChecks);
+  const checks = h('div', { class: 'inspector-view', id: 'view-checks' }, importedSection, checkList, noChecks);
 
   // ----- Settings -----
   const settingList = h('ul', { class: 'settings' });
@@ -290,14 +366,20 @@ export function createInspector(actions) {
     update(next) {
       model = next;
       const { now, baseline, ui } = next;
-      const serious = now.checks.filter((check) => check.level !== 'info').length;
+      const imported = extras.getImportedFindings?.() ?? [];
+      const seriousChecks = now.checks.filter((check) => check.level !== 'info');
+      const importedWarns = imported.filter((finding) => finding.level === 'warn').length;
+      const serious = seriousChecks.length + importedWarns;
+      const totalChecks = now.checks.length + imported.length;
+      const hasMemory = seriousChecks.some((check) => check.level === 'error' || kindOf(check) === 'memory');
       tabs.setOptions([
         { value: 'explain', label: 'Explain' },
-        { value: 'checks', label: now.checks.length ? `Checks ${now.checks.length}` : 'Checks' },
+        { value: 'checks', label: totalChecks ? `Checks ${totalChecks}` : 'Checks' },
         { value: 'settings', label: 'Settings' },
       ]);
       tabs.set(ui.tab);
       tabs.el.classList.toggle('has-warning', serious > 0);
+      tabs.el.classList.toggle('has-memory', hasMemory);
       explain.hidden = ui.tab !== 'explain';
       checks.hidden = ui.tab !== 'checks';
       settings.hidden = ui.tab !== 'settings';
@@ -314,20 +396,32 @@ export function createInspector(actions) {
         chain,
         answering ? steps.map((item, index) => ({ ...item, index })) : [],
         (item) => String(item.index),
-        (item) =>
-          h(
-            'li',
-            null,
-            h(
-              'button',
-              { type: 'button', class: 'chain-step', onclick: () => actions.setUi({ step: item.index }) },
-              h('span', { class: 'chain-number', 'aria-hidden': 'true', text: String(item.index + 1) }),
-              h('span', { class: 'chain-text' }, h('span', { class: 'chain-result' }), h('span', { class: 'chain-detail' })),
-            ),
-          ),
+        (item) => {
+          const stepButton = h(
+            'button',
+            {
+              type: 'button',
+              class: 'chain-step',
+              dataset: { part: item.part },
+              onclick: () => actions.setUi({ step: item.index }),
+            },
+            h('span', { class: 'chain-number', 'aria-hidden': 'true', text: String(item.index + 1) }),
+            h('span', { class: 'chain-text' }, h('span', { class: 'chain-result' }), h('span', { class: 'chain-detail' })),
+          );
+          const preview = () => {
+            const part = /** @type {import('./parts.js').PartId | undefined} */ (stepButton.dataset.part);
+            if (part) actions.highlight(part);
+          };
+          stepButton.addEventListener('pointerenter', preview);
+          stepButton.addEventListener('pointerleave', () => actions.highlight(null));
+          stepButton.addEventListener('focus', preview);
+          stepButton.addEventListener('blur', () => actions.highlight(null));
+          return h('li', null, stepButton);
+        },
         (item, data) => {
-          const button = item.querySelector('.chain-step');
+          const button = /** @type {HTMLElement | null} */ (item.querySelector('.chain-step'));
           const current = data.index === stepIndex;
+          if (button) button.dataset.part = data.part;
           button?.classList.toggle('is-current', current);
           if (current) button?.setAttribute('aria-current', 'step');
           else button?.removeAttribute('aria-current');
@@ -397,7 +491,13 @@ export function createInspector(actions) {
       partChecks.hidden = related.length === 0;
 
       // Checks
-      noChecks.hidden = now.checks.length > 0;
+      importedSection.hidden = imported.length === 0;
+      const nextImportedSig = imported.map((item) => `${item.id}:${item.level}:${item.title}:${item.text}:${item.tip ?? ''}`).join('|');
+      if (nextImportedSig !== importedSignature) {
+        importedSignature = nextImportedSig;
+        importedList.replaceChildren(...imported.map(renderImportedFinding));
+      }
+      noChecks.hidden = totalChecks > 0;
       reconcile(
         checkList,
         now.checks,
@@ -456,7 +556,9 @@ export function createInspector(actions) {
         if (openItem instanceof HTMLElement && openItem.dataset.scrolled !== ui.openSetting) {
           for (const item of Array.from(settingList.children)) delete (/** @type {HTMLElement} */ (item).dataset.scrolled);
           openItem.dataset.scrolled = ui.openSetting;
-          requestAnimationFrame(() => openItem.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+          requestAnimationFrame(() =>
+            openItem.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' }),
+          );
         }
       }
     },

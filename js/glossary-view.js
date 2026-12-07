@@ -1,7 +1,7 @@
 // @ts-check
 /** The card that explains one term: plain words, a small diagram, where it is in your layout, and sources. */
 import { h, icon } from './dom.js';
-import { int, size } from './format.js';
+import { int, plural, size } from './format.js';
 import { TERMS, termFor } from './glossary.js';
 import { describePart } from './parts.js';
 import { CALCULATOR_NAMES, calculatorAdvice } from './advice.js';
@@ -238,8 +238,8 @@ export function createGlossary(actions) {
     /** @type {Record<string, { title: string, value: string } | undefined>} */
     const own = workload
       ? /** @type {Record<string, { title: string, value: string } | undefined>} */ ({
-          rounds: { title: `To read ${size(workload.dataMb)}`, value: `${int(workload.scanRounds)} rounds of tasks` },
-          partition: { title: `To read ${size(workload.dataMb)}`, value: `${int(workload.readPartitions)} partitions of ${size(workload.splitMb)}` },
+          rounds: { title: `To read ${size(workload.dataMb)}`, value: `${plural(workload.scanRounds, 'round')} of tasks` },
+          partition: { title: `To read ${size(workload.dataMb)}`, value: `${plural(workload.readPartitions, 'partition')} of ${size(workload.splitMb)}` },
           skew: { title: 'Largest partition after a shuffle', value: `${int(model?.now.inputs.skew ?? 1)}× a typical one` },
         })
       : {};
