@@ -1,19 +1,24 @@
 // @ts-check
 /** Wires state, views and browser features together. */
 import { DEFAULT_INPUTS } from './engine.js';
+import { createAutoscale } from './autoscale-view.js';
 import { createCommands } from './commands.js';
 import { createCompare } from './compare.js';
 import { h, readStored, writeStored } from './dom.js';
 import { displayValue, fieldFor, resolveText, sanitize } from './fields.js';
 import { TERMS } from './glossary.js';
 import { createGlossary } from './glossary-view.js';
+import { changedFields } from './examples.js';
+import { clearFlash } from './flash.js';
 import { createForm } from './form.js';
 import { createInspector } from './inspector.js';
+import { createLead } from './lead.js';
 import { evaluate } from './model.js';
 import { createScenarios } from './scenarios.js';
 import { SPARK_VERSION } from './sources.js';
 import { createInfoPanel } from './sources-view.js';
 import { createStage } from './stage.js';
+import { APP_NAME, pageTitle, planSummary, platformSwitchText } from './summary.js';
 import { linkTermsIn } from './terms-link.js';
 import {
   History,
@@ -37,7 +42,12 @@ import { createToolbar } from './toolbar.js';
  * @typedef {import('./store.js').Scenario} Scenario
  */
 
-const STORE = { scenarios: 'spark-calc.scenarios', baseline: 'spark-calc.baseline', theme: 'spark-calc.theme' };
+const STORE = {
+  scenarios: 'spark-calc.scenarios',
+  baseline: 'spark-calc.baseline',
+  theme: 'spark-calc.theme',
+  inputs: 'spark-calc.inputs',
+};
 
 /**
  * @param {string} id
@@ -61,7 +71,10 @@ if (!scenarios.some((scenario) => scenario.id === baselineId)) baselineId = null
 let ui = {
   includeDefaults: false,
   commandId: 'submit',
-  part: 'container',
+  part: 'answer',
+  step: 0,
+  // Docking is a taste, not part of a setup: it is remembered on this device and never put in a link.
+  inputs: readStored(STORE.inputs) === 'docked' ? 'docked' : 'closed',
   tab: 'explain',
   node: 'typical',
   pane: 'picture',
@@ -170,7 +183,15 @@ const actions = {
     const before = timeline.inputs;
     const after = sanitize({ ...before, ...patch });
     const label = options.label ?? describeChange(patch, before, after);
-    if (timeline.push(after, label, options.mergeKey ?? '')) render();
+    if (!timeline.push(after, label, options.mergeKey ?? '')) return;
+    render();
+    if (options.flash) {
+      const keys = changedFields(before, after);
+      for (const view of [lead, stage, form]) view.flash(keys);
+    }
+    // A platform switch moves other inputs with it. Say which, so nothing changes unseen.
+    const moved = platformSwitchText(patch, before);
+    if (moved) toast(moved, { label: 'Undo', run: actions.undo });
   },
   undo() {
     const label = timeline.undo();
@@ -254,6 +275,33 @@ const actions = {
   openCommands() {
     commands.open();
   },
+  openAutoscale() {
+    autoscale.open();
+  },
+  copySummary() {
+    actions.copy(planSummary(evaluate(timeline.inputs), window.location.href), 'Summary copied: cluster, answer and link.');
+  },
+  revealInputs(group, keys) {
+    ui = { ...ui, pane: 'inputs', inputs: ui.inputs === 'docked' ? 'docked' : 'open' };
+    render();
+    form.reveal(group, keys);
+  },
+  openInputs(place = 'open') {
+    const wasClosed = ui.inputs === 'closed';
+    ui = { ...ui, pane: 'inputs', inputs: place };
+    writeStored(STORE.inputs, place === 'docked' ? 'docked' : null);
+    render();
+    if (wasClosed) formRoot.focus({ preventScroll: true });
+  },
+  closeInputs() {
+    if (ui.inputs === 'closed') return;
+    const hadFocus = formRoot.contains(document.activeElement);
+    ui = { ...ui, inputs: 'closed', pane: ui.pane === 'inputs' ? 'picture' : ui.pane };
+    writeStored(STORE.inputs, null);
+    render();
+    // Focus goes back to the button that opens the list, so the keyboard is not left on a hidden panel.
+    if (hadFocus) /** @type {HTMLElement | null} */ (document.querySelector('.lead-all'))?.focus();
+  },
   copyLink() {
     actions.copy(window.location.href, 'Link copied. It opens this exact setup.');
   },
@@ -287,6 +335,9 @@ const actions = {
   openTerm(id) {
     glossary.open(id);
   },
+  openBlank(id, anchor) {
+    lead.openBlank(id, anchor);
+  },
 };
 
 // ---------- views ----------
@@ -295,10 +346,12 @@ const root = document.documentElement;
 const infoPanel = createInfoPanel();
 const compare = createCompare(actions);
 const commands = createCommands(actions);
+const autoscale = createAutoscale(actions);
 const glossary = createGlossary(actions);
 const scenarioViews = createScenarios(actions);
 const form = createForm(actions, timeline.inputs);
 const stage = createStage(actions);
+const lead = createLead(actions);
 const inspector = createInspector(actions);
 const about = /** @type {HTMLDialogElement} */ (byId('about'));
 const toolbar = createToolbar(actions, scenarioViews.button, {
@@ -314,32 +367,39 @@ const toolbar = createToolbar(actions, scenarioViews.button, {
     writeStored(STORE.theme, next);
   },
 });
-const views = [toolbar, form, stage, inspector, scenarioViews, compare, commands, glossary];
+const views = [toolbar, lead, form, stage, inspector, scenarioViews, compare, commands, glossary, autoscale];
 
 byId('bar').append(toolbar.tools, toolbar.end);
-byId('form-root').append(form.el);
+const formRoot = byId('form-root');
+formRoot.append(form.el);
+byId('lead-root').replaceWith(lead.el);
+byId('scrim').addEventListener('click', () => actions.closeInputs());
 byId('stage-root').replaceWith(stage.el);
 byId('inspector-root').replaceWith(inspector.el);
-document.body.append(infoPanel.el, scenarioViews.panel, compare.el, commands.el, glossary.el);
+document.body.append(infoPanel.el, scenarioViews.panel, toolbar.panel, compare.el, commands.el, glossary.el, autoscale.el);
 
 const failure = byId('failure');
 const paneButtons = /** @type {HTMLButtonElement[]} */ (Array.from(document.querySelectorAll('[data-pane-button]')));
 
 function render() {
   try {
+    clearFlash();
     const model = buildModel();
     for (const view of views) view.update(model);
     root.dataset.pane = model.ui.pane;
+    root.dataset.inputs = model.ui.inputs;
     for (const button of paneButtons) {
       button.setAttribute('aria-pressed', String(button.dataset.paneButton === model.ui.pane));
     }
     const hash = encodeInputs(model.now.inputs);
     const url = `${window.location.pathname}${window.location.search}${hash ? `#${hash}` : ''}`;
     window.history.replaceState(null, '', url);
+    document.title = pageTitle(model.now);
     failure.hidden = true;
   } catch (error) {
     // Keep the page usable: say what happened and offer the one action that always works.
     console.error(error);
+    document.title = APP_NAME;
     failure.hidden = false;
   }
 }
@@ -356,6 +416,11 @@ for (const button of paneButtons) {
 }
 
 window.addEventListener('keydown', (event) => {
+  // Escape shuts the drawer, unless something on top of it (a dialog, a pop-over) takes the key first.
+  if (event.key === 'Escape' && ui.inputs === 'open' && !document.querySelector('dialog[open], :popover-open')) {
+    actions.closeInputs();
+    return;
+  }
   if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
   if (event.target instanceof Element && event.target.closest('[data-native-undo]')) return;
   const key = event.key.toLowerCase();

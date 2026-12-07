@@ -5,6 +5,7 @@
  */
 import { SPARK } from './engine.js';
 import { CALCULATOR_NAMES, calculatorAdvice } from './advice.js';
+import { coreCount } from './explain.js';
 import { duration, int, mbExact, plural, size, trim } from './format.js';
 
 /**
@@ -92,6 +93,15 @@ export const PART_FOR_CHECK = {
   'task-tight': 'tasks',
   'cache-fit': 'storage',
   'cache-tight': 'storage',
+  'cache-squeezes-tasks': 'execution',
+  'overhead-low': 'overhead',
+  'node-memory-overcommitted': 'system',
+  'memory-fraction-raised': 'user',
+  'cache-holds-executors': 'cluster',
+  'k8s-all-cores': 'node',
+  'yarn-limits-assumed': 'container',
+  'shared-fixed-count': 'cluster',
+  'shared-queue-limits': 'cluster',
 };
 
 /**
@@ -141,9 +151,12 @@ export function describePart(id, evaluation) {
     case 'node': {
       const used = layout.perNode * executor.containerMb;
       const idle = layout.idleMemPerNodeMb > 0 ? `, which leaves ${size(layout.idleMemPerNodeMb)} unused` : '';
-      const seat = driver
-        ? ` The one node that also holds the ${driver.kind === 'am' ? 'Application Master' : 'driver'} fits ${plural(layout.onDriverNode, 'executor')}.`
-        : '';
+      const seatName = driver?.kind === 'am' ? 'Application Master' : 'driver';
+      const seat = !driver
+        ? ''
+        : layout.sizedForDriver
+          ? ` Each of the ${plural(layout.placed, 'executor')} gives up a little so the ${seatName}’s node holds as many as the others.`
+          : ` The one node that also holds the ${seatName} fits ${plural(layout.onDriverNode, 'executor')}.`;
       const advice = calculatorAdvice(result);
       let counting = '';
       if (advice) {
@@ -162,32 +175,49 @@ export function describePart(id, evaluation) {
         'One worker node',
         `${size(r.ramMb)} · ${plural(r.nodeCores, 'core')}`,
         'executor',
-        `${mbExact(r.usableMemMb)} of its memory and ${plural(r.usableCores, 'core')} are offered to ${onYarn ? 'YARN containers' : 'pods'}. ${plural(layout.perNode, 'executor')} of ${size(executor.containerMb)} take ${size(used)}${idle}.${seat}${counting}`,
+        `${mbExact(r.usableMemMb)} of its memory and ${coreCount(r.usableCores)} are offered to ${onYarn ? 'YARN containers' : 'pods'}. ${plural(layout.perNode, 'executor')} of ${size(executor.containerMb)} take ${size(used)}${idle}.${seat}${counting}`,
         onYarn ? ['yarnNodeMemory', 'yarnNodeCores', 'yarnResourceCalculator', 'yarnMemoryOnlyFit'] : ['ramShare'],
       );
     }
-    case 'system':
+    case 'system': {
+      // Plain YARN does not look at the machine: the limit is a setting, with a fixed default.
+      const unset =
+        r.manager === 'yarn'
+          ? ' YARN does not work this out from the node. It is whatever yarn.nodemanager.resource.memory-mb says, 8,192 MB if nobody set it. Read Total Resource for a node on the ResourceManager Nodes page.'
+          : '';
       return part(
         onYarn ? 'Not handed to YARN' : 'Not available to pods',
         size(Math.max(0, r.ramMb - r.usableMemMb)),
         'system',
-        inputs.usableMemMb == null
-          ? 'The tool keeps 25% of the node for the operating system and its file cache, because the Spark docs suggest giving Spark at most 75%. This is a guess until you enter the real limit. Change it below.'
-          : `You set the limit to ${mbExact(r.usableMemMb)}, which is ${trim((r.usableMemMb / r.ramMb) * 100, 0)}% of the node. The operating system, its file cache and the node’s own services live in what is left.`,
-        onGcp ? ['ramShare', 'gcpClusterProperties', 'gcpMemoryProtection'] : ['ramShare'],
+        `${
+          inputs.usableMemMb == null
+            ? 'The tool keeps 25% of the node for the operating system and its file cache, because the Spark docs suggest giving Spark at most 75%. This is a guess until you enter the real limit. Change it below.'
+            : `You set the limit to ${mbExact(r.usableMemMb)}, which is ${trim((r.usableMemMb / r.ramMb) * 100, 0)}% of the node. The operating system, its file cache and the node’s own services live in what is left.`
+        }${unset}`,
+        onGcp
+          ? ['ramShare', 'gcpClusterProperties', 'gcpMemoryProtection']
+          : r.manager === 'yarn'
+            ? ['ramShare', 'yarnNodeMemory', 'yarnNodeMemoryUnset']
+            : ['ramShare'],
       );
+    }
     case 'idle': {
-      const cores = layout.idleCoresPerNode > 0 ? ` · ${plural(layout.idleCoresPerNode, 'core')}` : '';
+      const cores = layout.idleCoresPerNode > 0 ? ` · ${coreCount(layout.idleCoresPerNode)}` : '';
       let text = 'Nothing a node offers goes unused.';
       if (executor.cappedByMaxAlloc) {
         text = `YARN allows no container above ${mbExact(r.maxAllocMb)}, so executors cannot grow to fill the node.`;
       } else if (inputs.executorMemMb != null && layout.idleMemPerNodeMb > 0) {
         text = `${plural(layout.perNode, 'executor')} of the size you chose do not fill the ${mbExact(r.usableMemMb)} a node offers.`;
+      } else if (layout.idleMemPerNodeMb > 0 && layout.sizedForDriver && driver) {
+        const name = driver.kind === 'am' ? 'Application Master' : 'driver';
+        text = `What is left after ${plural(layout.perNode, 'executor')} of ${mbExact(executor.containerMb)}. Executors are sized to leave room for the ${name}, which takes ${mbExact(driver.containerMb)} of it on one node.`;
       } else if (layout.idleMemPerNodeMb > 0) {
-        text = `What is left after ${plural(layout.perNode, 'executor')} of ${mbExact(executor.containerMb)}. YARN’s ${int(r.stepMb)} MB step keeps executors from using it.`;
+        text = onYarn
+          ? `What is left after ${plural(layout.perNode, 'executor')} of ${mbExact(executor.containerMb)}. YARN’s ${int(r.stepMb)} MB step keeps executors from using it.`
+          : `What is left after ${plural(layout.perNode, 'executor')} of ${mbExact(executor.containerMb)}.`;
       }
       if (layout.idleCoresPerNode > 0) {
-        text += ` ${plural(layout.perNode, 'executor')} × ${plural(r.executorCores, 'core')} use ${int(layout.perNode * r.executorCores)} of ${int(r.usableCores)} cores.`;
+        text += ` ${plural(layout.perNode, 'executor')} × ${plural(r.executorCores, 'core')} use ${int(layout.perNode * r.executorCores)} of ${trim(r.usableCores, 2)} cores.`;
       }
       return part('Offered but unused', `${size(Math.max(0, layout.idleMemPerNodeMb))}${cores}`, 'idle', text, []);
     }
@@ -200,46 +230,64 @@ export function describePart(id, evaluation) {
       ].join(' + ');
       const rounding =
         executor.containerMb > executor.requestMb
-          ? ` YARN rounds that up to ${mbExact(executor.containerMb)}.`
+          ? ` YARN rounds that up to ${mbExact(executor.containerMb)}${
+              executor.containerMb % r.stepMb !== 0 ? ', its largest container' : ''
+            }.`
           : '';
       return part(
         onYarn ? 'One executor container' : 'One executor pod',
         `${size(executor.containerMb)} · ${plural(executor.cores, 'core')}`,
         'executor',
         `Spark asks the cluster for the heap plus everything outside it: ${sum} = ${mbExact(executor.requestMb)}.${rounding}`,
-        onYarn ? ['containerSum', 'yarnRoundUp'] : ['containerSum'],
+        onYarn ? ['containerSum', 'yarnRoundUp', 'yarnStepIsMinimum'] : ['containerSum'],
         ['spark.executor.memory', 'spark.executor.cores'],
       );
     }
     case 'driver': {
+      // The tool does not size the driver. It says the one limit the documentation states.
+      const resultLimit = `Spark lets one action return up to 1 GB of results to the driver. The driver heap here is ${size(inputs.driverMemMb)}. The tool does not size the driver.`;
       if (!driver) {
         return part(
           'The driver',
           'outside the workers',
           'driver',
-          'The driver runs where you submit the job and takes nothing from the worker nodes.',
-          ['deployModes'],
+          `The driver runs where you submit the job and takes nothing from the worker nodes. ${resultLimit}`,
+          ['deployModes', 'driverMaxResultSize'],
           ['spark.submit.deployMode', 'spark.driver.memory'],
         );
       }
       const rounded =
         driver.containerMb > driver.requestMb ? `, rounded up to ${mbExact(driver.containerMb)}` : '';
-      const fits = `The node that holds it fits ${plural(layout.onDriverNode, 'executor')} instead of ${int(layout.perNode)}.`;
+      const fits =
+        layout.onDriverNode < layout.perNode
+          ? `The node that holds it fits ${plural(layout.onDriverNode, 'executor')} instead of ${int(layout.perNode)}.`
+          : layout.sizedForDriver
+            ? `Each of the ${plural(layout.placed, 'executor')} gives up a little so the node that holds it still fits ${int(layout.perNode)}, as many as the others.${
+                layout.driverCoreCounted ? '' : ' YARN counts memory only here, so its core takes no seat.'
+              }`
+            : `The node that holds it still fits ${plural(layout.onDriverNode, 'executor')}, as many as the others.`;
       return driver.kind === 'am'
         ? part(
             'YARN Application Master',
             `${size(driver.containerMb)} · ${plural(driver.cores, 'core')}`,
             'driver',
-            `The driver runs ${onGcp ? 'on the master node or a driver node pool' : 'where you submit the job'}, but YARN still starts an Application Master on a worker to request resources. It takes ${int(driver.memMb)} MB + ${int(driver.overheadMb)} MB overhead = ${mbExact(driver.requestMb)}${rounded}. ${fits}`,
-            onGcp ? ['deployModes', 'gcpDriverNode', 'amMemory', 'amOverhead'] : ['deployModes', 'amMemory', 'amOverhead'],
+            `The driver runs ${onGcp ? 'on the master node or a driver node pool' : 'where you submit the job'}, but YARN still starts an Application Master on a worker to request resources. It takes ${int(driver.memMb)} MB + ${int(driver.overheadMb)} MB overhead = ${mbExact(driver.requestMb)}${rounded}, and asks for ${plural(driver.cores, 'core')}. ${fits}`,
+            [
+              'deployModes',
+              ...(onGcp ? /** @type {const} */ (['gcpDriverNode']) : []),
+              'amMemory',
+              'amOverhead',
+              'amCores',
+              ...(layout.sizedForDriver && !layout.driverCoreCounted ? /** @type {const} */ (['yarnMemoryOnlyFit']) : []),
+            ],
             ['spark.submit.deployMode', 'spark.driver.memory'],
           )
         : part(
             'The driver',
             `${size(driver.containerMb)} · ${plural(driver.cores, 'core')}`,
             'driver',
-            `The driver runs on a worker. It takes ${mbExact(driver.memMb)} + ${mbExact(driver.overheadMb)} overhead = ${mbExact(driver.requestMb)}${rounded}. ${fits}`,
-            ['deployModes', 'driverContainer'],
+            `The driver runs on a worker. It takes ${mbExact(driver.memMb)} + ${mbExact(driver.overheadMb)} overhead = ${mbExact(driver.requestMb)}${rounded}. ${fits} ${resultLimit}`,
+            ['deployModes', 'driverContainer', 'driverMaxResultSize'],
             ['spark.submit.deployMode', 'spark.driver.memory', 'spark.driver.cores'],
           );
     }
@@ -264,8 +312,10 @@ export function describePart(id, evaluation) {
         'Execution',
         size(executor.regions.executionMb),
         'execution',
-        `Working memory for shuffles, joins, sorts and aggregations. It grows into storage space that is free, and can push cached blocks out until storage is down to its protected ${size(executor.regions.storageMb)}. With ${plural(executor.cores, 'task')} running, each is sure of ${size(pool / (2 * executor.cores))} before it must spill to disk, and can take up to ${size(pool / executor.cores)}.`,
-        ['unifiedMemory', 'taskMemoryShare'],
+        `Working memory for shuffles, joins, sorts and aggregations. It grows into storage space that is free, and can push cached blocks out until storage is down to its protected ${size(executor.regions.storageMb)}. With ${plural(executor.cores, 'task')} running, each is sure of ${size(pool / (2 * executor.cores))} before it must spill to disk, and can take up to ${size(pool / executor.cores)}.${
+          workload?.cache ? ` With the cache full, at most ${size(workload.cache.taskShareMb)}.` : ''
+        }`,
+        workload?.cache ? ['unifiedMemory', 'taskMemoryShare', 'executionEvictsStorage'] : ['unifiedMemory', 'taskMemoryShare'],
       );
     }
     case 'storage': {
@@ -278,7 +328,9 @@ export function describePart(id, evaluation) {
         size(executor.regions.storageMb),
         'storage',
         `Cached data. Blocks inside these ${size(executor.regions.storageMb)} are never pushed out by execution. Storage can also use execution memory that is free, and hands it back when execution needs it.${cached}`,
-        cache ? ['storageFraction', 'executionEvictsStorage', 'cacheNotFit'] : ['storageFraction', 'unifiedMemory'],
+        cache
+          ? ['storageFraction', 'executionEvictsStorage', 'sqlCacheStorageLevel', 'cacheNotFit']
+          : ['storageFraction', 'unifiedMemory'],
         ['spark.memory.storageFraction'],
       );
     }
@@ -344,18 +396,22 @@ export function describePart(id, evaluation) {
         size(slack),
         'idle',
         onYarn
-          ? `YARN hands out memory in steps of ${int(r.stepMb)} MB and rounds every request up. Spark asks for ${mbExact(executor.requestMb)} and gets ${mbExact(executor.containerMb)}. Spark does not use the difference.`
+          ? `YARN hands out memory in steps of ${int(r.stepMb)} MB and rounds every request up${
+              executor.containerMb % r.stepMb !== 0 ? `, but never above its largest container, ${mbExact(r.maxAllocMb)}` : ''
+            }. Spark asks for ${mbExact(executor.requestMb)} and gets ${mbExact(executor.containerMb)}. Spark does not use the difference.`
           : 'Kubernetes gives a pod exactly what it asks for, so nothing is lost to rounding.',
-        onYarn ? ['yarnMinAllocation', 'yarnRoundUp'] : [],
+        onYarn ? ['yarnMinAllocation', 'yarnRoundUp', 'yarnStepIsMinimum'] : [],
       );
     }
     case 'tasks': {
-      let text = `One task per core, so ${plural(executor.cores, 'task')} run at once on an executor and share its execution and storage memory: about ${size(executor.taskShareMb)} each. Across the cluster ${int(usage.taskCores)} tasks run at once.`;
+      let text = `One task per core, so ${plural(executor.cores, 'task')} run at once on an executor and share its execution and storage memory: about ${size(executor.taskShareMb)} each${
+        workload?.cache ? `, or ${size(workload.cache.taskShareMb)} once the cache is full` : ''
+      }. Across the cluster ${int(usage.taskCores)} tasks run at once.`;
       /** @type {SourceId[]} */
       const sources = ['taskMemoryShare', 'tasksPerCore'];
       if (workload) {
         text += ` Reading: one partition of ${size(workload.splitMb)} grows to about ${size(workload.taskNeedMb)} in memory, which ${workload.fits ? 'fits' : 'is more than that share'}. After a shuffle: the largest partition needs about ${size(workload.shuffleNeedMb)}, if the shuffle is as large as the input. The read has ${int(workload.readPartitions)} partitions, so the cluster fills with tasks ${int(workload.scanRounds)} ${workload.scanRounds === 1 ? 'time' : 'times'}${workload.scanSeconds != null ? `, about ${duration(workload.scanSeconds)} at the task time you gave` : ''}.`;
-        sources.push('blockExpansion', 'fileSplitSize', 'timeNotPredicted');
+        sources.push('blockExpansion', 'fileSplitSize', 'fileSplitParallelism', 'timeNotPredicted');
       }
       return part('Tasks running at once', `${int(executor.cores)} per executor`, 'tasks', text, sources, [
         'spark.executor.cores',

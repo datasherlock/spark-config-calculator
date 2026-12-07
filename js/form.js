@@ -2,6 +2,7 @@
 /** The inputs panel: compact rows, built once from fields.js and updated in place. */
 import { DEFAULT_INPUTS } from './engine.js';
 import { createSegmented, h, icon } from './dom.js';
+import { flash } from './flash.js';
 import { GROUPS, NODE_PRESETS, fieldFor, resolveText, switchPlatform } from './fields.js';
 
 /**
@@ -230,9 +231,15 @@ function numberField(field, actions, scope) {
       const auto = effective();
       const numeric = AUTO_VALUE[field.key] !== undefined;
       input.placeholder = isAuto && numeric && auto !== null ? toText(auto, field) : isAuto ? field.auto : '';
-      autoTag.hidden = !isAuto || !numeric;
+      // With no layout there is no number to show, only words. They get the whole box.
+      // An automatic field with no layout to read from shows words where its number would be.
+      const noNumber = isAuto && numeric && auto === null;
+      autoTag.hidden = !isAuto || !numeric || noNumber;
+      if (unit) unit.hidden = noNumber;
       reset.hidden = isAuto;
       el.classList.toggle('is-auto', isAuto);
+      // A long number gets the whole box: the "auto" mark steps aside.
+      el.classList.toggle('is-long', (input.value || input.placeholder).length > 5);
     }
   }
 
@@ -273,7 +280,9 @@ function choiceField(field, actions, scope) {
       }
     },
   });
-  if (field.wide) el.classList.add('is-wide');
+  // A choice with many options does not fit beside its label, so it takes a line of its own.
+  const longLabel = typeof field.label === 'string' && field.label.length > 30;
+  if (field.wide || field.options.length > 5 || longLabel) el.classList.add('is-wide');
   el.append(control.el);
   // What the tool would pick for this workload, with a way to read why.
   const noteText = h('span', { class: 'row-note-text' });
@@ -357,7 +366,7 @@ export function fieldView(field, actions, scope = '') {
  * @param {Actions} actions
  * @returns {View}
  */
-function nodePresets(actions) {
+export function nodePresets(actions) {
   const buttons = NODE_PRESETS.map(([cores, gb]) =>
     h(
       'button',
@@ -373,7 +382,12 @@ function nodePresets(actions) {
       h('span', { class: 'preset-mem', text: `${gb} GB` }),
     ),
   );
-  const el = h('div', { class: 'presets', role: 'group', 'aria-label': 'Node size: cores and memory' }, ...buttons);
+  const el = h(
+    'div',
+    { class: 'presets', role: 'group', 'aria-label': 'Node size: cores and memory' },
+    h('span', { class: 'presets-label', 'aria-hidden': 'true', text: 'Node size' }),
+    ...buttons,
+  );
   el.addEventListener('pointerenter', () => actions.highlight('node'));
   el.addEventListener('pointerleave', () => actions.highlight(null));
   return {
@@ -390,11 +404,14 @@ function nodePresets(actions) {
 /**
  * @param {Actions} actions
  * @param {Inputs} initial  used to open "more settings" where something is already changed
- * @returns {View}
+ * @returns {View & { reveal: (group: string, keys: InputKey[]) => void, flash: (keys: InputKey[]) => void }}
  */
 export function createForm(actions, initial) {
   /** @type {View[]} */
   const views = [];
+  /** Opens the More section of a group, by group id. */
+  /** @type {Map<string, () => void>} */
+  const openers = new Map();
   const root = h('form', {
     class: 'form',
     novalidate: true,
@@ -454,6 +471,7 @@ export function createForm(actions, initial) {
       };
       toggle.addEventListener('click', () => setOpen(toggle.getAttribute('aria-expanded') !== 'true'));
       setOpen(changedIn(initial) > 0);
+      openers.set(group.id, () => setOpen(true));
       views.push({
         el: toggle,
         update(model) {
@@ -467,10 +485,44 @@ export function createForm(actions, initial) {
     root.append(section);
   }
 
+  // As a drawer the list needs a way out, and a way to stay.
+  const keep = h('button', {
+    type: 'button',
+    class: 'text-button drawer-keep',
+    text: 'Keep open',
+    title: 'Dock the inputs beside the picture. The choice is remembered.',
+    onclick: () => actions.openInputs('docked'),
+  });
+  const close = h(
+    'button',
+    { type: 'button', class: 'icon-button drawer-close', 'aria-label': 'Close the inputs', title: 'Close the inputs', onclick: actions.closeInputs },
+    icon('close'),
+  );
+  const head = h('header', { class: 'drawer-head' }, h('h2', { text: 'All inputs' }), keep, close);
+  const el = h('div', { class: 'form-wrap' }, head, root);
+
   return {
-    el: root,
+    el,
     update(model) {
       for (const view of views) view.update(model);
+      keep.hidden = model.ui.inputs === 'docked';
+    },
+    flash(keys) {
+      for (const key of keys) flash(root.querySelector(`.row[data-field="${key}"]`));
+    },
+    reveal(group, keys) {
+      openers.get(group)?.();
+      const rows = keys
+        .map((key) => root.querySelector(`.row[data-field="${key}"]`))
+        .filter((row) => row instanceof HTMLElement && !row.hidden);
+      // The section opens with a transition. Wait a frame so the rows have a place to scroll to.
+      requestAnimationFrame(() => {
+        rows[rows.length - 1]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        rows[0]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        for (const row of rows) flash(row);
+        const first = rows[0]?.querySelector('input');
+        if (first instanceof HTMLElement) first.focus({ preventScroll: true });
+      });
     },
   };
 }

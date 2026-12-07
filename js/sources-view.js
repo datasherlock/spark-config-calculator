@@ -15,6 +15,7 @@ const KIND_LABEL = {
   spark: 'Spark documentation',
   hadoop: 'Hadoop documentation',
   gcp: 'Google Cloud documentation',
+  k8s: 'Kubernetes documentation',
   code: 'Source code',
   none: 'Not in the documentation',
 };

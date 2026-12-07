@@ -1,11 +1,15 @@
 // @ts-check
 /**
  * The live picture: whether the workload fits, one node, and one executor inside it.
+ * The answer itself sits above it, in lead.js.
  * Every box is sized by the numbers, resizes as inputs change, and can be clicked for its reason.
  */
 import { createSegmented, h, icon, reconcile, setText, tweenNumber } from './dom.js';
-import { duration, int, percent, plural, size, trim } from './format.js';
+import { EXAMPLES, matchesExample } from './examples.js';
+import { flash } from './flash.js';
+import { duration, int, plural, size, trim } from './format.js';
 import { PART_FOR_CHECK, nodeLoads } from './parts.js';
+import { derivation, jobChips } from './summary.js';
 
 /**
  * @typedef {import('./model.js').Model} Model
@@ -36,24 +40,6 @@ function part(id, className, ...children) {
  */
 function chips(count, className) {
   return Array.from({ length: count }, () => h('span', { class: className, 'aria-hidden': 'true' }));
-}
-
-/**
- * @param {number} now
- * @param {number} before
- * @param {string} name
- * @param {(n: number) => string} format
- */
-function deltaText(now, before, name, format) {
-  if (now === before) return `same as ${name}`;
-  const diff = now - before;
-  return `${diff > 0 ? '+' : '−'}${format(Math.abs(diff))} vs ${name}`;
-}
-
-/** @param {number} mb */
-function sizeParts(mb) {
-  if (mb >= 1024) return { value: mb / 1024, unit: 'GB', digits: mb >= 10240 ? 1 : 2 };
-  return { value: mb, unit: 'MB', digits: 0 };
 }
 
 /**
@@ -124,44 +110,9 @@ function gauge(id, title) {
 
 /**
  * @param {Actions} actions
- * @returns {{ el: HTMLElement, update: (model: Model) => void, highlight: (part: PartId | null) => void }}
+ * @returns {{ el: HTMLElement, update: (model: Model) => void, highlight: (part: PartId | null) => void, flash: (keys: import('./fields.js').InputKey[]) => void }}
  */
 export function createStage(actions) {
-  // ----- headline -----
-  const stat = (/** @type {PartId} */ id, /** @type {string} */ label) => {
-    const number = h('span', { class: 'stat-number' });
-    const unit = h('span', { class: 'stat-unit' });
-    const caption = h('span', { class: 'stat-label', text: label });
-    const delta = h('span', { class: 'stat-delta' });
-    const el = part(id, 'stat', h('div', { class: 'stat-value' }, number, unit), caption, delta);
-    return { el, number, unit, caption, delta };
-  };
-  const executors = stat('cluster', 'executors');
-  const cores = stat('tasks', 'cores each');
-  const memory = stat('heap', 'memory each');
-  const times = () => h('span', { class: 'stat-times', 'aria-hidden': 'true', text: '×' });
-  const meter = (/** @type {string} */ label) => {
-    const detail = h('span', { class: 'meter-detail' });
-    const share = h('span');
-    const value = h('span', { class: 'meter-value' }, detail, share);
-    const fill = h('div', { class: 'meter-fill' });
-    const el = h(
-      'div',
-      { class: 'meter' },
-      h('div', { class: 'meter-head' }, h('span', { text: label }), value),
-      h('div', { class: 'meter-track' }, fill),
-    );
-    return { el, detail, share, fill };
-  };
-  const memoryMeter = meter('Memory used');
-  const coreMeter = meter('Cores used');
-  const headline = h(
-    'div',
-    { class: 'headline', 'aria-live': 'polite' },
-    h('div', { class: 'stats' }, executors.el, times(), cores.el, times(), memory.el),
-    h('div', { class: 'meters' }, memoryMeter.el, coreMeter.el),
-  );
-
   // ----- does the workload fit? -----
   const fitMeta = h('span', { class: 'tier-meta' });
   const taskGauge = gauge('tasks', 'Memory per task');
@@ -178,31 +129,31 @@ export function createStage(actions) {
     roundsCaption,
   );
   const gauges = h('div', { class: 'gauges' }, taskGauge.el, rounds, cacheGauge.el);
-  const addData = h(
-    'button',
-    {
+  // With no data size there is nothing to measure. Offer a job to start from instead of a paragraph.
+  const exampleButtons = EXAMPLES.map((example) =>
+    h('button', {
       type: 'button',
-      class: 'tonal-button',
-      onclick: () => {
-        actions.setUi({ pane: 'inputs' });
-        requestAnimationFrame(() => document.getElementById('f-dataGb')?.focus());
-      },
-    },
-    icon('add'),
-    'Add the data size',
+      class: 'example-chip',
+      text: example.name,
+      title: example.about,
+      'aria-pressed': 'false',
+      onclick: () => actions.change(example.patch, { label: `Example: ${example.name}`, flash: true }),
+    }),
   );
-  const fitPrompt = h(
+  const examples = h(
     'div',
-    { class: 'fit-prompt' },
-    h('p', { text: 'Say how much data one job reads. The picture then shows whether tasks fit in memory and how much work the cluster has to get through.' }),
-    addData,
+    { class: 'examples', role: 'group', 'aria-label': 'Start from an example job' },
+    h('span', { class: 'examples-label', text: 'Try one' }),
+    ...exampleButtons,
   );
+  // With data, the job's own inputs are named here as chips, each opening its control.
+  const jobChipList = h('div', { class: 'job-chips', role: 'group', 'aria-label': 'What the job reads' });
+  const fitPrompt = h('div', { class: 'fit-prompt' }, examples);
   const fitTier = h(
     'div',
     { class: 'tier tier-fit' },
-    h('header', { class: 'tier-head' }, h('h2', { text: 'Does the workload fit?' }), fitMeta),
+    h('header', { class: 'tier-head' }, h('h2', { text: 'Does the workload fit?' }), jobChipList, fitMeta, fitPrompt),
     gauges,
-    fitPrompt,
   );
 
   // ----- node -----
@@ -214,6 +165,8 @@ export function createStage(actions) {
     options: [],
     onSelect: (value) => actions.setUi({ node: value === 'driver' ? 'driver' : 'typical', part: 'node', tab: 'explain' }),
   });
+  // The switch is where the count shows as "9 nodes and 1 more", so the step about the count lights it.
+  nodeChoice.el.dataset.part = 'cluster';
   const nodeBox = h('div', { class: 'node-box' });
   const nodeTier = part(
     'node',
@@ -271,7 +224,7 @@ export function createStage(actions) {
     h('p', { text: 'The problem and a way out are listed under Checks.' }),
   );
   const tiers = h('div', { class: 'tiers' }, fitTier, nodeTier, beamToExecutor, executorTier);
-  const el = h('section', { class: 'panel stage', 'aria-label': 'Picture of the layout' }, headline, tiers, blocked);
+  const el = h('section', { class: 'panel stage', 'aria-label': 'Picture of the layout' }, tiers, blocked);
 
   // ----- interaction -----
   /** @param {EventTarget | null} target */
@@ -315,14 +268,27 @@ export function createStage(actions) {
       lit = id;
       paint();
     },
+    flash(keys) {
+      // The chip that names the value, and the gauges and boxes the value moves.
+      for (const key of keys) flash(jobChipList.querySelector(`[data-key="${key}"]`));
+      const has = (/** @type {import('./fields.js').InputKey[]} */ ...names) => names.some((name) => keys.includes(name));
+      if (has('dataGb', 'skew', 'expansion', 'maxPartitionMb', 'tasksPerCore')) {
+        flash(taskGauge.el);
+        flash(tasks);
+      }
+      if (has('dataGb', 'tasksPerCore', 'maxPartitionMb')) flash(rounds);
+      if (has('cacheData') || (has('dataGb', 'expansion') && !cacheGauge.el.classList.contains('is-idle'))) flash(cacheGauge.el);
+      if (has('language')) flash(python.el);
+    },
     update(model) {
-      const { now, baseline, ui } = model;
+      const { now, ui } = model;
       const { result, inputs } = now;
       const { executor: plan, layout, usage, driver, workload, resolved: r } = result;
       const ok = Boolean(plan && layout && usage);
-      headline.hidden = tiers.hidden = !ok;
+      tiers.hidden = !ok;
       blocked.hidden = ok;
-      selected = ui.part;
+      // While the worked answer is open, the step in view decides which part is outlined.
+      selected = ui.part === 'answer' ? (derivation(now)[ui.step]?.part ?? null) : ui.part;
       flags = new Map();
       for (const check of now.checks) {
         const id = PART_FOR_CHECK[check.id];
@@ -337,44 +303,48 @@ export function createStage(actions) {
       const onYarn = r.onYarn;
       const driverName = driver ? (driver.kind === 'am' ? 'Application Master' : 'driver') : '';
 
-      // Headline
-      tweenNumber(executors.number, layout.executors, int);
-      executors.caption.textContent = inputs.dynamicAllocation ? 'executors, at most' : 'executors';
-      tweenNumber(cores.number, plan.cores, int);
-      cores.caption.textContent = plan.cores === 1 ? 'core each' : 'cores each';
-      const heapParts = sizeParts(plan.heapMb);
-      tweenNumber(memory.number, heapParts.value, (n) => trim(n, heapParts.digits));
-      memory.unit.textContent = heapParts.unit;
-      const base = baseline?.result;
-      if (baseline && base?.executor && base.layout) {
-        executors.delta.textContent = deltaText(layout.executors, base.layout.executors, baseline.name, int);
-        cores.delta.textContent = deltaText(plan.cores, base.executor.cores, baseline.name, int);
-        memory.delta.textContent = deltaText(plan.heapMb, base.executor.heapMb, baseline.name, size);
-      } else {
-        executors.delta.textContent = cores.delta.textContent = memory.delta.textContent = '';
-      }
-      memoryMeter.detail.textContent = `${size(usage.memUsedMb)} of ${size(usage.memTotalMb)} offered · `;
-      memoryMeter.el.title = `${plural(r.workers, 'node')} × ${size(r.usableMemMb)} offered to ${r.onYarn ? 'YARN' : 'pods'} = ${size(usage.memTotalMb)}. The nodes have ${size(r.workers * r.ramMb)} in all.`;
-      memoryMeter.share.textContent = percent(usage.memUsedMb, usage.memTotalMb);
-      memoryMeter.fill.style.transform = `scaleX(${Math.min(1, usage.memUsedMb / usage.memTotalMb)})`;
-      coreMeter.detail.textContent = `${int(usage.coresUsed)} of ${int(usage.coresTotal)} · `;
-      coreMeter.share.textContent = percent(usage.coresUsed, usage.coresTotal);
-      coreMeter.fill.style.transform = `scaleX(${Math.min(1, usage.coresUsed / usage.coresTotal)})`;
-      coreMeter.el.classList.toggle('is-over', usage.coresUsed > usage.coresTotal);
-
       // Does the workload fit?
       gauges.hidden = !workload;
       fitPrompt.hidden = Boolean(workload);
-      fitMeta.textContent = workload ? `${size(workload.dataMb)} of input · an estimate from sizes, not a forecast` : '';
+      fitMeta.textContent = workload ? 'an estimate from sizes, not a forecast' : '';
+      jobChipList.hidden = !workload;
+      reconcile(
+        jobChipList,
+        workload ? jobChips(inputs) : [],
+        (chip) => chip.key,
+        (chip) => {
+          const button = h('button', {
+            type: 'button',
+            class: 'blank job-chip',
+            dataset: { key: chip.key },
+            'aria-haspopup': 'dialog',
+            onclick: () => actions.openBlank(chip.blank, button),
+          });
+          return button;
+        },
+        (button, chip) => {
+          if (setText(button, chip.text)) button.setAttribute('aria-label', `${chip.text}. Change it`);
+        },
+      );
+      EXAMPLES.forEach((example, index) => {
+        exampleButtons[index]?.setAttribute('aria-pressed', String(matchesExample(example, inputs)));
+      });
       if (workload) {
         const stage = workload.worstStage === 'shuffle' ? 'after a shuffle' : 'while reading';
+        // A full cache leaves each task less. The gauge uses that smaller share, as the check does.
+        const most = workload.cache?.taskShareMb ?? workload.taskShareMb;
+        const over = workload.level === 'over' || workload.worstNeedMb > most;
+        // In a join, adaptive execution splits a skewed partition. A group-by or a window does not.
+        const splitInJoin = over && workload.aqeSplitsSkew && workload.levelInJoin !== 'over';
         taskGauge.set({
           need: workload.worstNeedMb,
-          sure: workload.guaranteedMb,
-          most: workload.taskShareMb,
-          level: workload.level,
-          verdict: workload.level === 'fits' ? 'Fits' : workload.level === 'tight' ? 'Tight' : 'Spills to disk',
-          caption: `Largest task, ${stage}, needs ${size(workload.worstNeedMb)}. Sure of ${size(workload.guaranteedMb)}, at most ${size(workload.taskShareMb)}.`,
+          sure: Math.min(workload.guaranteedMb, most),
+          most,
+          level: over ? 'over' : workload.level,
+          verdict: splitInJoin ? 'Over in a group-by' : over ? 'Spills to disk' : workload.level === 'fits' ? 'Fits' : 'Tight',
+          caption: splitInJoin
+            ? `Largest task, ${stage}: ${size(workload.worstNeedMb)} of ${size(most)}. A join splits it. A group-by or a window spills to disk.`
+            : `Largest task, ${stage}: ${size(workload.worstNeedMb)}. It is guaranteed ${size(Math.min(workload.guaranteedMb, most))}, up to ${size(most)} ${workload.cache ? 'once the cache is full' : 'if other tasks use less'}.`,
         });
         tweenNumber(roundsValue, workload.scanRounds, int);
         roundsUnit.textContent = workload.scanRounds === 1 ? 'round of tasks' : 'rounds of tasks';
@@ -401,6 +371,8 @@ export function createStage(actions) {
       // Node
       const loads = nodeLoads(result);
       const canChoose = Boolean(driver) && loads.length > 1;
+      // The full name fits when the picture is wide: a desktop window with the inputs not docked.
+      const roomy = ui.inputs !== 'docked' && window.matchMedia('(min-width: 1240px)').matches;
       const zoomDriver = Boolean(driver) && (ui.node === 'driver' || loads.length === 1);
       const zoomIndex = zoomDriver || !driver ? 0 : 1;
       const load = loads[zoomIndex] ?? { capacity: layout.perNode, used: layout.perNode, hasDriver: false };
@@ -408,7 +380,7 @@ export function createStage(actions) {
       nodeChoice.el.hidden = !canChoose;
       nodeChoice.setOptions([
         { value: 'typical', label: `${int(r.workers - 1)} ${r.workers - 1 === 1 ? 'node' : 'nodes'}` },
-        { value: 'driver', label: `1 with the ${driverName === 'Application Master' ? 'AM' : 'driver'}` },
+        { value: 'driver', label: `1 with the ${driverName === 'Application Master' && !roomy ? 'AM' : driverName}` },
       ]);
       nodeChoice.set(zoomDriver ? 'driver' : 'typical');
       const tasksHere = load.used * plan.cores;
@@ -524,8 +496,12 @@ export function createStage(actions) {
         setText(item.value, size(mb));
       }
 
-      // Tasks
-      const fill = workload ? Math.min(1, workload.worstNeedMb / workload.taskShareMb) : 0;
+      // Tasks. A skewed join makes one task far larger than the rest, so one chip stands for it
+      // and the others show a usual task. Only what is over its share turns red.
+      const share = workload ? (workload.cache?.taskShareMb ?? workload.taskShareMb) : 1;
+      const usualNeedMb = workload ? Math.max(workload.taskNeedMb, workload.shuffleNeedMb / Math.max(1, inputs.skew)) : 0;
+      const usualOver = Boolean(workload && usualNeedMb > share);
+      const worstOver = Boolean(workload && (workload.level === 'over' || workload.worstNeedMb > share));
       const taskSignature = `${plan.cores}|${Boolean(workload)}`;
       if (taskChips.dataset.signature !== taskSignature) {
         taskChips.dataset.signature = taskSignature;
@@ -537,11 +513,16 @@ export function createStage(actions) {
             : [h('span', { class: 'task-chip is-count' }, h('span', { class: 'task-fill' }), `×${int(plan.cores)}`)]),
         );
       }
+      Array.from(taskChips.children).forEach((chip, index) => {
+        const largest = index === 0;
+        const need = largest && workload ? workload.worstNeedMb : usualNeedMb;
+        /** @type {HTMLElement} */ (chip).style.setProperty('--fill', String(workload ? Math.min(1, need / share) : 0));
+        chip.classList.toggle('is-over', largest ? worstOver : usualOver);
+      });
       tasks.classList.toggle('has-data', Boolean(workload));
-      tasks.classList.toggle('is-over', Boolean(workload && workload.level === 'over'));
-      taskChips.style.setProperty('--fill', String(fill));
+      tasks.classList.toggle('is-over', usualOver);
       taskNote.textContent = workload
-        ? `${plural(plan.cores, 'task')} · largest needs ${size(workload.worstNeedMb)} of ${size(workload.taskShareMb)}`
+        ? `${plural(plan.cores, 'task')} · largest needs ${size(workload.worstNeedMb)} of ${size(share)}`
         : `${plural(plan.cores, 'task')} at once · ${size(plan.taskShareMb)} each`;
 
       paint();

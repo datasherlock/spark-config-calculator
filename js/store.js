@@ -4,7 +4,7 @@
  * Pure, so it runs under node --test.
  */
 import { DEFAULT_INPUTS } from './engine.js';
-import { FIELDS, sanitize } from './fields.js';
+import { FIELDS, PLATFORM_DEFAULTS, coerce, sanitize } from './fields.js';
 
 /**
  * @typedef {import('./engine.js').Inputs} Inputs
@@ -120,7 +120,19 @@ export class History {
 }
 
 /**
- * Share-link text: only values that differ from the defaults, with short names.
+ * The value a link leaves out for one input: the default of the platform the link names.
+ * Only three inputs differ by platform; every other input has one default.
+ * @param {Inputs['manager']} manager
+ * @param {keyof Inputs} key
+ */
+function linkDefault(manager, key) {
+  /** @type {Partial<Inputs>} */
+  const platform = PLATFORM_DEFAULTS[manager];
+  return key in platform ? platform[key] : DEFAULT_INPUTS[key];
+}
+
+/**
+ * Share-link text: only values that differ from the defaults of the chosen platform, with short names.
  * @param {Inputs} inputs
  * @returns {string}
  */
@@ -128,13 +140,15 @@ export function encodeInputs(inputs) {
   const params = new URLSearchParams();
   for (const field of FIELDS) {
     const value = inputs[field.key];
-    if (value === DEFAULT_INPUTS[field.key] || value === null) continue;
+    if (value === linkDefault(inputs.manager, field.key) || value === null) continue;
     params.set(field.code, typeof value === 'boolean' ? (value ? '1' : '0') : String(value));
   }
   return params.toString();
 }
 
 /**
+ * A link that names a platform and nothing else opens that platform with its own defaults,
+ * the same as picking the platform on a fresh page.
  * @param {string} text  what encodeInputs produced, with or without a leading #
  * @returns {Inputs}
  */
@@ -142,11 +156,21 @@ export function decodeInputs(text) {
   const params = new URLSearchParams(text.replace(/^#/, ''));
   /** @type {Record<string, unknown>} */
   const raw = {};
+  /** @type {Set<string>} */
+  const stated = new Set();
   for (const field of FIELDS) {
     const value = params.get(field.code);
-    if (value !== null) raw[field.key] = value;
+    if (value === null) continue;
+    raw[field.key] = value;
+    if (coerce(field, value) !== undefined) stated.add(field.key);
   }
-  return sanitize(raw);
+  const inputs = sanitize(raw);
+  /** @type {Record<string, unknown>} */
+  const filled = { ...inputs };
+  for (const [key, value] of Object.entries(PLATFORM_DEFAULTS[inputs.manager])) {
+    if (!stated.has(key)) filled[key] = value;
+  }
+  return sanitize(filled);
 }
 
 /**

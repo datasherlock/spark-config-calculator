@@ -1,0 +1,449 @@
+/* Styles for the autoscaling simulator dialog (js/autoscale-view.js). Colours come from styles.css. */
+
+.autoscale-dialog {
+  width: min(1120px, calc(100vw - 32px));
+  height: min(840px, calc(100vh - 48px));
+  overflow: hidden;
+}
+.autoscale-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.autoscale-dialog .dialog-head {
+  position: static;
+  align-items: flex-start;
+  flex: none;
+}
+.as-head-note {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.as-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 332px minmax(0, 1fr);
+  gap: 24px;
+  padding: 0 24px 20px;
+}
+
+/* ---------- left: the plan and the inputs ---------- */
+
+.as-inputs {
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+.as-plan {
+  padding: 10px 12px 12px;
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+.as-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.as-group-head h3,
+.as-group-title {
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.as-group-title {
+  padding: 2px 0;
+}
+.as-plan-facts {
+  display: grid;
+  gap: 3px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.as-row {
+  min-height: 32px;
+}
+.as-row .row-label {
+  cursor: default;
+}
+.as-code-label {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.as-row.is-changed .row-label {
+  color: var(--primary);
+}
+.as-control {
+  width: 96px;
+  height: 28px;
+}
+.as-info {
+  width: 24px;
+  height: 24px;
+  color: var(--faint);
+}
+.as-info .icon {
+  width: 15px;
+  height: 15px;
+}
+.as-change {
+  margin-top: 6px;
+  font-size: 12px;
+}
+.as-row-note {
+  grid-column: 1 / -1;
+  padding-bottom: 4px;
+  color: var(--warn);
+  font-size: 11.5px;
+  text-align: right;
+}
+.as-reset {
+  justify-self: start;
+  height: 32px;
+  margin-left: -8px;
+}
+.as-reset:disabled {
+  color: var(--faint);
+}
+
+/* ---------- right: what happens ---------- */
+
+.as-result {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.as-summary {
+  display: grid;
+  gap: 2px;
+}
+.as-summary-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  font-size: 15px;
+  line-height: 1.45;
+}
+.as-summary-line .as-info {
+  margin-top: -1px;
+}
+
+.as-figure {
+  margin: 0;
+  padding: 8px 10px 8px;
+  border-radius: 16px;
+  background: var(--surface-2);
+}
+.as-chart {
+  position: relative;
+}
+.as-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.as-grid {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.as-axis,
+.as-caption,
+.as-bar-label,
+.as-bound-label,
+.as-divider-label {
+  fill: var(--muted);
+  font-family: var(--font);
+  font-size: 10.5px;
+}
+.as-caption {
+  fill: var(--faint);
+}
+.as-bound {
+  stroke: var(--faint);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+.as-bound-label {
+  fill: var(--faint);
+}
+.as-bar {
+  fill: color-mix(in srgb, var(--warn) 28%, transparent);
+  stroke: color-mix(in srgb, var(--warn) 70%, transparent);
+  stroke-width: 1;
+}
+.as-bar-label {
+  fill: var(--warn);
+}
+.as-workers {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.as-dot {
+  fill: var(--primary);
+  stroke: var(--surface-2);
+  stroke-width: 2;
+}
+.as-dot.is-still {
+  fill: var(--surface-2);
+  stroke: var(--primary);
+}
+.as-divider {
+  stroke: var(--faint);
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+}
+.as-chart-buttons {
+  position: absolute;
+  inset: 0;
+}
+.as-column {
+  position: absolute;
+  top: 0;
+  /* Stops above the caption row, so the highlight never covers it. */
+  bottom: 9%;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background-color 0.15s var(--ease);
+}
+.as-column:hover {
+  background: color-mix(in srgb, var(--primary) 6%, transparent);
+}
+.as-column[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 35%, transparent);
+}
+.as-column:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.as-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 4px 0 0;
+  padding: 0 0 0 20px;
+  list-style: none;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.as-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.as-key {
+  display: inline-block;
+  width: 16px;
+  height: 0;
+  border-top: 2.5px solid var(--primary);
+  border-radius: 2px;
+}
+.as-key-pending {
+  height: 10px;
+  width: 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 70%, transparent);
+  background: color-mix(in srgb, var(--warn) 28%, transparent);
+}
+.as-key-bounds {
+  border-top: 1px dashed var(--faint);
+}
+
+.as-step {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.as-step-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.as-step-heading {
+  flex: 1;
+  min-width: 0;
+}
+.as-step-title {
+  font-size: 14px;
+  font-weight: 500;
+}
+.as-step-when {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.as-previous .icon {
+  transform: rotate(90deg);
+}
+.as-next .icon {
+  transform: rotate(-90deg);
+}
+.as-step-head .icon-button:disabled {
+  opacity: 0.38;
+}
+.as-lines {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: as-line;
+}
+.as-line {
+  counter-increment: as-line;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 6px;
+  padding: 3px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.as-line::before {
+  content: counter(as-line);
+  color: var(--faint);
+  font-size: 11.5px;
+  line-height: 19px;
+  text-align: right;
+}
+.as-line-text {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.as-line .as-info {
+  margin-top: -2px;
+}
+
+.as-left-out {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+.as-link {
+  color: var(--primary);
+  font-size: 11.5px;
+  border-radius: 4px;
+}
+.as-link:hover {
+  text-decoration: underline;
+}
+.as-maths-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Narrower windows: a slimmer input column. */
+@media (max-width: 1100px) {
+  .as-body {
+    grid-template-columns: 300px minmax(0, 1fr);
+    gap: 16px;
+  }
+}
+
+/* Phones and narrow windows: one column, the result first, and the dialog itself scrolls. */
+@media (max-width: 860px) {
+  .autoscale-dialog {
+    width: calc(100vw - 16px);
+    height: auto;
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
+  }
+  .autoscale-dialog[open] {
+    display: block;
+  }
+  /* The title and Close stay in view while the rest scrolls. */
+  .autoscale-dialog .dialog-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding: 12px 8px 8px 16px;
+  }
+  .as-head-note {
+    display: none;
+  }
+  .as-body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 0 16px 16px;
+  }
+  .as-result {
+    order: -1;
+  }
+  .as-inputs,
+  .as-lines {
+    overflow: visible;
+  }
+  .as-summary-line {
+    font-size: 14px;
+  }
+}
+
+/* Short windows: drop the subtitle and tighten the summary so the arithmetic keeps its room. */
+@media (max-height: 800px) and (min-width: 861px) {
+  .as-head-note {
+    display: none;
+  }
+  .as-summary-line {
+    font-size: 14px;
+    line-height: 1.35;
+  }
+  .as-result {
+    gap: 6px;
+  }
+  .autoscale-dialog {
+    height: calc(100vh - 24px);
+    max-height: calc(100vh - 24px);
+  }
+  .autoscale-dialog .dialog-head {
+    padding-top: 12px;
+    padding-bottom: 8px;
+  }
+  .as-body {
+    padding-bottom: 14px;
+  }
+  .as-inputs {
+    gap: 6px;
+  }
+  .as-plan {
+    padding: 8px 12px 10px;
+  }
+  .as-row {
+    min-height: 29px;
+  }
+  .as-control {
+    height: 26px;
+  }
+  .as-figure {
+    padding: 6px 10px;
+  }
+  .as-line {
+    padding: 2px 0;
+    font-size: 12.5px;
+    line-height: 1.35;
+  }
+  .as-lines {
+    margin-top: 4px;
+  }
+}

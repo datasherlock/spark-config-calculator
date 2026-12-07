@@ -39,6 +39,10 @@ export const SPARK = Object.freeze({
   compressedPointerLimitMb: 32 * 1024,
   /** hardware-provisioning.html: JVM "does not always behave well with more than 200 GiB". */
   largeHeapLimitMb: 200 * 1024,
+  /** configuration.html, spark.sql.adaptive.skewJoin.skewedPartitionFactor default. */
+  skewFactor: 5,
+  /** configuration.html, spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes default (256MB). */
+  skewThresholdMb: 256,
 });
 
 /** yarn-default.xml: yarn.scheduler.minimum-allocation-mb default. */
@@ -80,7 +84,7 @@ export const AUTO_CORES_CAP = 5;
  * @property {number} nodeCores
  * @property {number} nodeMemGb
  * @property {number | null} usableMemMb  null = 75% of node memory
- * @property {number | null} usableCores  null = all node cores
+ * @property {number | null} usableCores  null = all node cores; may be a fraction (Kubernetes allocatable CPU)
  * @property {number} minAllocMb          YARN only
  * @property {number | null} maxAllocMb   YARN only, null = usable memory per node
  * @property {number | null} maxAllocVcores  YARN only, null = usable cores per node
@@ -165,6 +169,7 @@ export const DEFAULT_INPUTS = Object.freeze({
  * @property {number} maxAllocVcores  most cores one container may ask for
  * @property {boolean} countsCores   the scheduler counts cores when it places executors on a node
  * @property {number} executorCores
+ * @property {number | null} autoCoresBeforeHeapRule  the automatic pick before it was lowered to keep the heap under 32 GB, else null
  * @property {number} overheadFactor
  * @property {number} defaultOverheadFactor
  * @property {number} minOverheadMb
@@ -216,6 +221,8 @@ export const DEFAULT_INPUTS = Object.freeze({
  * @property {Oversubscription} oversubscription
  * @property {number} idleMemPerNodeMb
  * @property {number} idleCoresPerNode
+ * @property {boolean} sizedForDriver  every executor was made a little smaller so the driver's node holds as many as the others
+ * @property {boolean} driverCoreCounted  the driver's or Application Master's cores are part of coresUsed
  *
  * @typedef {'none' | 'possible' | 'certain'} Oversubscription
  *   possible: the scheduler may put more tasks on a node than it has cores; certain: it has to
@@ -236,7 +243,7 @@ export const DEFAULT_INPUTS = Object.freeze({
  * @typedef {Object} Workload
  * @property {number} dataMb
  * @property {number} splitMb          largest input partition Spark will build
- * @property {number} bytesPerCoreMb
+ * @property {number} bytesPerCoreMb   the input divided by spark.default.parallelism (Spark's name for it is bytesPerCore)
  * @property {number} readPartitions
  * @property {number} taskNeedMb
  * @property {number} taskShareMb
@@ -247,8 +254,10 @@ export const DEFAULT_INPUTS = Object.freeze({
  * @property {number} shufflePartitionMb  size of a typical shuffle partition, if the shuffle is as large as the input
  * @property {number} shuffleNeedMb    memory the largest shuffle task needs, skew included
  * @property {number} worstNeedMb      the larger of the scan task and the shuffle task
+ * @property {boolean} aqeSplitsSkew   the largest shuffle partition passes both of adaptive execution's skew tests for a join
  * @property {'scan' | 'shuffle'} worstStage
- * @property {FitLevel} level
+ * @property {FitLevel} level           for the largest task as it stands, which is what a group-by or a window runs
+ * @property {FitLevel} levelInJoin     the same in a join: when adaptive execution splits the skewed partition, a typical one is the largest
  * @property {number} scanRounds       times the whole cluster must be filled with tasks to read the input
  * @property {number} shuffleRounds
  * @property {number | null} scanSeconds  scanRounds x taskSeconds
@@ -260,6 +269,8 @@ export const DEFAULT_INPUTS = Object.freeze({
  * @property {number} needMb       the input, grown to its size in memory
  * @property {number} protectedMb  storage memory that execution cannot take back, over all executors
  * @property {number} poolMb       all execution and storage memory, over all executors
+ * @property {number} heldMb       on one executor, cached blocks that execution cannot push out once the cache is full
+ * @property {number} taskShareMb  the most one task can take with that much held by the cache
  * @property {FitLevel} level
  *
  * @typedef {'no-cores' | 'above-max-vcores' | 'no-fit' | 'heap-too-small' | 'above-max-alloc' | 'driver-no-fit' | 'no-executors'} BlockerId
@@ -344,6 +355,7 @@ export function resolve(inputs) {
     // Kubernetes always counts CPU requests. YARN does only with the DominantResourceCalculator.
     countsCores: !isYarn || inputs.calculator === 'dominant',
     executorCores: inputs.executorCores ?? autoExecutorCores(usableCores, maxAllocVcores),
+    autoCoresBeforeHeapRule: null,
     overheadFactor: inputs.overheadFactor ?? defaultOverheadFactor,
     defaultOverheadFactor,
     minOverheadMb: inputs.minOverheadMb,
@@ -392,6 +404,18 @@ export function heapRegions(heapMb, memoryFraction, storageFraction) {
 }
 
 /**
+ * What the cluster manager hands out for a request. YARN rounds up to the step, but never above its
+ * largest container, which need not be a multiple of the step.
+ * Source: Hadoop DefaultResourceCalculator.normalize, Math.min(roundUp(...), maximumResource.getMemorySize()).
+ * @param {number} requestMb
+ * @param {Resolved} r
+ */
+function grantedMb(requestMb, r) {
+  const rounded = roundUpToStep(requestMb, r.stepMb);
+  return r.onYarn ? Math.max(Math.ceil(requestMb), Math.min(rounded, r.maxAllocMb)) : rounded;
+}
+
+/**
  * @param {number} heapMb
  * @param {Resolved} r
  * @param {number} budgetMb
@@ -409,7 +433,7 @@ function planExecutor(heapMb, r, budgetMb, cappedByMaxAlloc) {
     offHeapMb: r.offHeapMb,
     pysparkMb: r.pysparkMemMb,
     requestMb,
-    containerMb: roundUpToStep(requestMb, r.stepMb),
+    containerMb: grantedMb(requestMb, r),
     budgetMb,
     cappedByMaxAlloc,
     regions,
@@ -437,7 +461,7 @@ export function planDriver(inputs, r) {
       memMb: inputs.driverMemMb,
       overheadMb,
       requestMb,
-      containerMb: roundUpToStep(requestMb, r.stepMb),
+      containerMb: grantedMb(requestMb, r),
       cores: inputs.driverCores,
     };
   }
@@ -449,7 +473,7 @@ export function planDriver(inputs, r) {
       memMb: SPARK.amMemMb,
       overheadMb,
       requestMb,
-      containerMb: roundUpToStep(requestMb, r.stepMb),
+      containerMb: grantedMb(requestMb, r),
       cores: SPARK.amCores,
     };
   }
@@ -462,6 +486,45 @@ export function planDriver(inputs, r) {
  */
 export function calculate(inputs) {
   const r = resolve(inputs);
+  const first = layOut(inputs, r);
+  // Left to the tool, a heap of 32 GB or more is avoided when a smaller executor from the same range
+  // leaves no more cores idle. Source: tuning.html, compressed pointers apply below 32 GiB.
+  if (
+    inputs.executorCores == null &&
+    inputs.executorMemMb == null &&
+    first.executor &&
+    first.layout &&
+    first.executor.heapMb >= SPARK.compressedPointerLimitMb
+  ) {
+    const taskCoresNow = first.usage?.taskCores ?? 0;
+    for (let cores = r.executorCores - 1; cores >= 2; cores--) {
+      const trial = layOut(inputs, { ...r, executorCores: cores, autoCoresBeforeHeapRule: r.executorCores });
+      // With a fixed executor count, smaller executors can leave the job with fewer cores. Then the size stays.
+      if (
+        trial.blockers.length === 0 &&
+        trial.executor &&
+        trial.layout &&
+        trial.usage &&
+        trial.executor.heapMb < SPARK.compressedPointerLimitMb &&
+        trial.layout.idleCoresPerNode <= first.layout.idleCoresPerNode &&
+        (inputs.executorCount == null ||
+          (trial.usage.taskCores >= taskCoresNow &&
+            trial.layout.placed * trial.executor.heapMb >= first.layout.placed * first.executor.heapMb))
+      ) {
+        return trial;
+      }
+    }
+  }
+  return first;
+}
+
+/**
+ * One layout for a fixed number of cores per executor.
+ * @param {Inputs} inputs
+ * @param {Resolved} r
+ * @returns {Result}
+ */
+function layOut(inputs, r) {
   /** @type {Result} */
   const result = {
     inputs,
@@ -486,7 +549,6 @@ export function calculate(inputs) {
   if (r.executorCores > r.maxAllocVcores) return block('above-max-vcores');
 
   const floorToStep = (/** @type {number} */ mb) => Math.floor(mb / r.stepMb) * r.stepMb;
-  const maxContainerMb = floorToStep(r.maxAllocMb);
 
   /** @type {ExecutorPlan | null} */
   let executor = null;
@@ -496,7 +558,8 @@ export function calculate(inputs) {
   if (inputs.executorMemMb != null) {
     if (inputs.executorMemMb < SPARK.minExecutorMemMb) return block('heap-too-small');
     executor = planExecutor(inputs.executorMemMb, r, floorToStep(r.usableMemMb), false);
-    if (r.onYarn && executor.containerMb > r.maxAllocMb) return block('above-max-alloc');
+    // Spark compares the raw request with the largest container, before YARN rounds it.
+    if (r.onYarn && executor.requestMb > r.maxAllocMb) return block('above-max-alloc');
     perNodeByMem = Math.floor(r.usableMemMb / executor.containerMb);
     perNode = Math.min(perNodeByCores, perNodeByMem);
     if (perNode < 1) return block('no-fit');
@@ -504,7 +567,7 @@ export function calculate(inputs) {
     // Fill the node: try the executor count the cores allow, then fewer, until the heap is legal.
     for (let n = perNodeByCores; n >= 1; n--) {
       const share = floorToStep(Math.floor(r.usableMemMb / n));
-      const budget = Math.min(share, maxContainerMb);
+      const budget = Math.min(share, r.maxAllocMb);
       const heap = largestHeapWithin(budget, r);
       if (heap >= SPARK.minExecutorMemMb) {
         executor = planExecutor(heap, r, budget, budget < share);
@@ -515,24 +578,77 @@ export function calculate(inputs) {
     }
     if (!executor) return block('no-fit');
   }
-  result.executor = executor;
-  // The plan keeps one task per core. A scheduler that counts memory only goes on until memory runs out.
-  // Source: DefaultResourceCalculator.computeAvailableContainers.
-  const perNodeLimit = r.countsCores ? perNode : perNodeByMem;
 
   const driver = planDriver(inputs, r);
   result.driver = driver;
-  let onDriverNode = perNode;
-  let onDriverNodeLimit = perNodeLimit;
-  if (driver) {
-    if (driver.containerMb > r.usableMemMb || driver.containerMb > r.maxAllocMb) return block('driver-no-fit');
-    const byMemHere = Math.floor((r.usableMemMb - driver.containerMb) / executor.containerMb);
-    const byCoresHere = Math.floor((r.usableCores - driver.cores) / r.executorCores);
-    onDriverNode = Math.max(0, Math.min(perNode, byMemHere, byCoresHere));
-    onDriverNodeLimit = r.countsCores ? onDriverNode : Math.max(0, Math.min(perNodeLimit, byMemHere));
+  if (driver && (driver.containerMb > r.usableMemMb || driver.requestMb > r.maxAllocMb)) {
+    result.executor = executor;
+    return block('driver-no-fit');
   }
-  const planned = perNode * (r.workers - 1) + onDriverNode;
-  const schedulerMax = perNodeLimit * (r.workers - 1) + onDriverNodeLimit;
+
+  /**
+   * How many executors of one size the cluster holds.
+   * @param {ExecutorPlan} plan
+   * @param {number} byMem  executors of this size a node's memory holds
+   * @param {boolean} amCoreFree  the Application Master's core is not held back on its node
+   */
+  const seats = (plan, byMem, amCoreFree) => {
+    // The plan keeps one task per core. A scheduler that counts memory only goes on until memory runs out.
+    // Source: DefaultResourceCalculator.computeAvailableContainers.
+    const perNodeLimit = r.countsCores ? perNode : byMem;
+    let onDriverNode = perNode;
+    let onDriverNodeLimit = perNodeLimit;
+    if (driver) {
+      const byMemHere = Math.floor((r.usableMemMb - driver.containerMb) / plan.containerMb);
+      const byCoresHere = amCoreFree ? perNode : Math.floor((r.usableCores - driver.cores) / r.executorCores);
+      onDriverNode = Math.max(0, Math.min(perNode, byMemHere, byCoresHere));
+      onDriverNodeLimit = r.countsCores ? onDriverNode : Math.max(0, Math.min(perNodeLimit, byMemHere));
+    }
+    return {
+      perNodeLimit,
+      onDriverNode,
+      onDriverNodeLimit,
+      planned: perNode * (r.workers - 1) + onDriverNode,
+      schedulerMax: perNodeLimit * (r.workers - 1) + onDriverNodeLimit,
+    };
+  };
+
+  /** Executors the job ends up with: what it asks for, held to what the scheduler places. */
+  const placedFor = (/** @type {ReturnType<typeof seats>} */ seat) =>
+    Math.min(inputs.executorCount ?? Math.max(seat.planned, 1), seat.schedulerMax);
+
+  let seated = seats(executor, perNodeByMem, false);
+  let sizedForDriver = false;
+  let driverCoreCounted = true;
+  if (driver && inputs.executorMemMb == null && seated.onDriverNode < perNode) {
+    // The driver's node holds fewer executors. Try making every executor a little smaller instead,
+    // so that node holds as many as the others.
+    const share = floorToStep(Math.floor((r.usableMemMb - driver.containerMb) / perNode));
+    const budget = Math.min(share, r.maxAllocMb);
+    const heap = largestHeapWithin(budget, r);
+    // Only when the executors really shrink. If YARN's largest container already keeps them small, nothing is gained.
+    if (heap >= SPARK.minExecutorMemMb && heap < executor.heapMb) {
+      const smaller = planExecutor(heap, r, budget, budget < share);
+      // YARN counting memory only does not count the Application Master's core, so it costs no seat.
+      // Source: DefaultResourceCalculator.computeAvailableContainers.
+      const amCoreFree = driver.kind === 'am' && !r.countsCores;
+      const smallerByMem = Math.floor(r.usableMemMb / smaller.containerMb);
+      const trial = seats(smaller, smallerByMem, amCoreFree);
+      // Judged on what the job gets: with a fixed executor count the extra seat may be one nobody takes.
+      const got = placedFor(seated);
+      const wouldGet = placedFor(trial);
+      // Cores must allow it too: the driver's node has to hold as many as the others.
+      if (trial.onDriverNode === perNode && wouldGet > got && wouldGet * smaller.heapMb >= got * executor.heapMb) {
+        executor = smaller;
+        perNodeByMem = smallerByMem;
+        seated = trial;
+        sizedForDriver = true;
+        driverCoreCounted = !amCoreFree;
+      }
+    }
+  }
+  result.executor = executor;
+  const { perNodeLimit, onDriverNode, onDriverNodeLimit, planned, schedulerMax } = seated;
   if (schedulerMax < 1) return block('no-executors');
   // On a single node the driver's core can leave none in the plan, yet a memory-only scheduler still places one.
   const maxExecutors = Math.max(planned, 1);
@@ -558,13 +674,15 @@ export function calculate(inputs) {
     oversubscription,
     idleMemPerNodeMb: r.usableMemMb - perNode * executor.containerMb,
     idleCoresPerNode: r.usableCores - perNode * r.executorCores,
+    sizedForDriver,
+    driverCoreCounted,
   };
 
   const taskCores = placed * r.executorCores;
   result.usage = {
     memUsedMb: placed * executor.containerMb + (driver ? driver.containerMb : 0),
     memTotalMb: r.workers * r.usableMemMb,
-    coresUsed: taskCores + (driver ? driver.cores : 0),
+    coresUsed: taskCores + (driver && driverCoreCounted ? driver.cores : 0),
     coresTotal: r.workers * r.usableCores,
     taskCores,
   };
@@ -580,8 +698,9 @@ export function calculate(inputs) {
   };
 
   if (dataMb > 0) {
-    // Source: FilePartition.maxSplitBytes.
-    const leafParallelism = Math.max(taskCores, 2);
+    // Source: FilePartition.maxSplitBytes. The divisor is spark.default.parallelism when it is set, and the
+    // tool sets it. Source: SparkSession.leafNodeDefaultParallelism, CoarseGrainedSchedulerBackend.defaultParallelism.
+    const leafParallelism = Math.max(result.parallelism.defaultParallelism, 1);
     const bytesPerCoreMb = dataMb / leafParallelism;
     const splitMb = Math.min(inputs.maxPartitionMb, Math.max(SPARK.openCostMb, bytesPerCoreMb));
     const readPartitions = Math.max(1, Math.ceil(dataMb / splitMb));
@@ -591,12 +710,16 @@ export function calculate(inputs) {
     const shufflePartitionMb = dataMb / result.parallelism.shufflePartitions;
     const shuffleNeedMb = shufflePartitionMb * inputs.expansion * inputs.skew;
     const worstNeedMb = Math.max(taskNeedMb, shuffleNeedMb);
+    // Both of adaptive execution's tests are "larger than". The typical partition stands in for the median.
+    const aqeSplitsSkew = inputs.skew > SPARK.skewFactor && shufflePartitionMb * inputs.skew > SPARK.skewThresholdMb;
     const levelFor = (/** @type {number} */ need, /** @type {number} */ sure, /** @type {number} */ most) =>
       need <= sure ? /** @type {const} */ ('fits') : need <= most ? /** @type {const} */ ('tight') : /** @type {const} */ ('over');
     const scanRounds = Math.ceil(readPartitions / taskCores);
     const cacheNeedMb = dataMb * inputs.expansion;
     const protectedMb = placed * executor.regions.storageMb;
     const poolMb = placed * executor.regions.unifiedMb;
+    // Source: tuning.html. Execution evicts storage only until storage is down to its protected part.
+    const cacheHeldMb = Math.min(executor.regions.storageMb, cacheNeedMb / placed);
     result.workload = {
       dataMb,
       splitMb,
@@ -611,13 +734,22 @@ export function calculate(inputs) {
       shufflePartitionMb,
       shuffleNeedMb,
       worstNeedMb,
+      aqeSplitsSkew,
       worstStage: shuffleNeedMb > taskNeedMb ? 'shuffle' : 'scan',
       level: levelFor(worstNeedMb, guaranteedMb, executor.taskShareMb),
+      levelInJoin: levelFor(aqeSplitsSkew ? Math.max(taskNeedMb, shufflePartitionMb * inputs.expansion) : worstNeedMb, guaranteedMb, executor.taskShareMb),
       scanRounds,
       shuffleRounds: Math.ceil(result.parallelism.shufflePartitions / taskCores),
       scanSeconds: inputs.taskSeconds != null ? scanRounds * inputs.taskSeconds : null,
       cache: inputs.cacheData
-        ? { needMb: cacheNeedMb, protectedMb, poolMb, level: levelFor(cacheNeedMb, protectedMb, poolMb) }
+        ? {
+            needMb: cacheNeedMb,
+            protectedMb,
+            poolMb,
+            heldMb: cacheHeldMb,
+            taskShareMb: (executor.regions.unifiedMb - cacheHeldMb) / r.executorCores,
+            level: levelFor(cacheNeedMb, protectedMb, poolMb),
+          }
         : null,
     };
   }

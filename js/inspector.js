@@ -4,11 +4,12 @@
  * Explain (the part of the picture that is selected), Checks (risks and fixes), Settings (every value and why).
  */
 import { createSegmented, h, icon, pulse, reconcile, setIcon, setText } from './dom.js';
-import { INPUTS_FOR_PART, fieldFor, inputsForSetting } from './fields.js';
+import { fieldFor, inputsForPart, inputsForSetting } from './fields.js';
 import { fieldView } from './form.js';
 import { TERM_FOR_PART } from './glossary.js';
 import { PART_FOR_CHECK, PART_FOR_SETTING, describePart } from './parts.js';
 import { sourceList } from './sources-view.js';
+import { KIND_LABELS, derivation, kindOf } from './summary.js';
 import { setTermText } from './terms-link.js';
 
 /**
@@ -117,7 +118,10 @@ function checkCard(actions, current) {
       if (svg instanceof SVGSVGElement) setIcon(svg, level.icon);
       const body = /** @type {HTMLElement} */ (item.querySelector('.check-body'));
       const [levelEl, title, text, fix, why] = /** @type {HTMLElement[]} */ (Array.from(body.children));
-      if (levelEl) setText(levelEl, level.label);
+      // A warning says what it can do to the job. A note stays a note.
+      const kind = check.level === 'info' ? null : kindOf(check);
+      if (levelEl) setText(levelEl, kind && kind !== 'setup' ? (KIND_LABELS[kind] ?? level.label) : level.label);
+      item.classList.toggle('is-memory', kind === 'memory');
       if (title) setText(title, check.title);
       if (text) setTermText(text, check.text);
       if (fix) {
@@ -155,15 +159,42 @@ export function createInspector(actions) {
   });
 
   // ----- Explain -----
+  // It opens on how the whole answer was worked out. A click on the picture swaps that for one part.
+  /** @type {import('./parts.js').PartId} */
+  let shownPart = 'container';
+  const chainTitle = h('h2', { class: 'chain-title', text: 'How the answer was worked out' });
+  const chain = h('ol', { class: 'chain' });
+  const back = h(
+    'button',
+    {
+      type: 'button',
+      class: 'text-button chain-back',
+      title: 'Back to the five steps behind the answer',
+      onclick: () => actions.selectPart('answer'),
+    },
+    icon('chevron'),
+    'How the answer was worked out',
+  );
+  // In the worked answer the quotes wait behind one line, so the five steps and their controls fit the panel.
+  const answerSources = h('div', { class: 'why-sources' });
+  const answerWhy = h(
+    'details',
+    { class: 'why chain-why' },
+    h('summary', null, 'Where this comes from', icon('chevron')),
+    answerSources,
+  );
+  const more = h('button', {
+    type: 'button',
+    class: 'text-button chain-more',
+    onclick: () => actions.selectPart(shownPart),
+  });
   const swatch = h('span', { class: 'swatch', 'aria-hidden': 'true' });
   const title = h('h2', { class: 'explain-title' });
   const what = h('button', {
     type: 'button',
     class: 'text-button what-button',
     text: 'What is this?',
-    onclick: () => {
-      if (model) actions.openTerm(TERM_FOR_PART[model.ui.part]);
-    },
+    onclick: () => actions.openTerm(TERM_FOR_PART[shownPart]),
   });
   const value = h('p', { class: 'explain-value' });
   const text = h('p', { class: 'explain-text' });
@@ -178,6 +209,9 @@ export function createInspector(actions) {
   const explain = h(
     'div',
     { class: 'inspector-view', id: 'view-explain' },
+    chainTitle,
+    chain,
+    back,
     h('div', { class: 'explain-head' }, swatch, title, what),
     value,
     text,
@@ -188,6 +222,8 @@ export function createInspector(actions) {
     partSettings,
     sourcesHead,
     sources,
+    answerWhy,
+    more,
     hint,
   );
 
@@ -258,7 +294,7 @@ export function createInspector(actions) {
       tabs.setOptions([
         { value: 'explain', label: 'Explain' },
         { value: 'checks', label: now.checks.length ? `Checks ${now.checks.length}` : 'Checks' },
-        { value: 'settings', label: now.settings.length ? `Settings ${now.settings.length}` : 'Settings' },
+        { value: 'settings', label: 'Settings' },
       ]);
       tabs.set(ui.tab);
       tabs.el.classList.toggle('has-warning', serious > 0);
@@ -267,16 +303,52 @@ export function createInspector(actions) {
       settings.hidden = ui.tab !== 'settings';
 
       // Explain
-      const info = describePart(ui.part, now);
-      const related = now.checks.filter((check) => PART_FOR_CHECK[check.id] === ui.part);
+      const steps = derivation(now);
+      const stepIndex = Math.min(ui.step, steps.length - 1);
+      const step = ui.part === 'answer' ? steps[stepIndex] : undefined;
+      shownPart = step ? step.part : ui.part === 'answer' ? 'container' : ui.part;
+      const answering = Boolean(step);
+      chainTitle.hidden = chain.hidden = more.hidden = !answering;
+      back.hidden = answering || steps.length === 0;
+      reconcile(
+        chain,
+        answering ? steps.map((item, index) => ({ ...item, index })) : [],
+        (item) => String(item.index),
+        (item) =>
+          h(
+            'li',
+            null,
+            h(
+              'button',
+              { type: 'button', class: 'chain-step', onclick: () => actions.setUi({ step: item.index }) },
+              h('span', { class: 'chain-number', 'aria-hidden': 'true', text: String(item.index + 1) }),
+              h('span', { class: 'chain-text' }, h('span', { class: 'chain-result' }), h('span', { class: 'chain-detail' })),
+            ),
+          ),
+        (item, data) => {
+          const button = item.querySelector('.chain-step');
+          const current = data.index === stepIndex;
+          button?.classList.toggle('is-current', current);
+          if (current) button?.setAttribute('aria-current', 'step');
+          else button?.removeAttribute('aria-current');
+          const result = item.querySelector('.chain-result');
+          const detail = item.querySelector('.chain-detail');
+          if (result && setText(result, data.title) && !current) pulse(result, 'is-changed');
+          if (detail) setText(detail, data.detail);
+        },
+      );
+      const info = describePart(shownPart, now);
+      const related = now.checks.filter((check) => PART_FOR_CHECK[check.id] === shownPart);
       for (const node of [what, value, text, settingsHead, partSettings, sourcesHead, sources, hint]) node.hidden = !info;
       if (info) {
         swatch.className = `swatch tone-${info.tone}`;
         setText(title, info.title);
         if (setText(value, info.value)) pulse(value, 'is-changed');
         setTermText(text, info.text);
-        const editable = controls.update(INPUTS_FOR_PART[ui.part], next);
+        const editable = controls.update(step ? step.inputs : inputsForPart(shownPart, now.inputs), next);
         controlsHead.hidden = controls.el.hidden = !editable;
+        setText(controlsHead, answering ? `Step ${stepIndex + 1} · change it here` : 'Change it here');
+        setText(more, `More about ${info.title.toLowerCase()}`);
         const rows = now.settings.filter((setting) => info.settings.includes(setting.key));
         settingsHead.hidden = partSettings.hidden = rows.length === 0;
         reconcile(
@@ -306,9 +378,19 @@ export function createInspector(actions) {
         );
         sourcesHead.hidden = sources.hidden = info.sources.length === 0;
         setSources(sources, info.sources);
+        // The worked answer keeps to the steps, the controls and the sources. The rest is one click away.
+        if (answering) {
+          for (const node of [swatch, title, what, value, text, settingsHead, partSettings, hint, sourcesHead, sources]) {
+            node.hidden = true;
+          }
+          setSources(answerSources, info.sources);
+        } else swatch.hidden = title.hidden = false;
+        answerWhy.hidden = !answering || info.sources.length === 0;
       } else {
         swatch.className = 'swatch tone-idle';
         setText(title, 'No layout to explain');
+        swatch.hidden = title.hidden = false;
+        answerWhy.hidden = true;
         controlsHead.hidden = controls.el.hidden = true;
       }
       reconcile(partChecks, related, (check) => check.id, cards.create, cards.update);

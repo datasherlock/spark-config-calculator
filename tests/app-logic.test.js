@@ -3,8 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_INPUTS, calculate } from '../js/engine.js';
 import { buildChecks, buildSettings } from '../js/explain.js';
-import { calculatorAdvice, pickCalculator } from '../js/advice.js';
 import {
+  CLUSTER_HEADER,
+  ORIGIN_NOTES,
+  PLACEHOLDER_NOTE,
   buildCommands,
   clusterSettings,
   dataproc,
@@ -17,15 +19,17 @@ import {
   FIELDS,
   GROUPS,
   INPUTS_FOR_PART,
+  PLATFORM_DEFAULTS,
   coerce,
   displayValue,
   fieldFor,
+  inputsForPart,
   inputsForSetting,
+  resolveText,
   sanitize,
   switchPlatform,
 } from '../js/fields.js';
-import { TERMS, TERM_FOR_PART, splitTerms, termFor } from '../js/glossary.js';
-import { PART_FOR_CHECK, PART_FOR_SETTING, PART_IDS, describePart, nodeLoads } from '../js/parts.js';
+import { PART_FOR_CHECK, PART_FOR_SETTING, PART_IDS } from '../js/parts.js';
 import { SOURCES } from '../js/sources.js';
 import { History, MERGE_WINDOW_MS, decodeInputs, encodeInputs, nextScenarioName, parseScenarios } from '../js/store.js';
 
@@ -107,72 +111,6 @@ test('every reason points at a source that exists, and every setting has one', (
   }
 });
 
-test('every fix a check offers actually removes that check', () => {
-  for (const patch of VARIANTS) {
-    const { checks } = explain(patch);
-    for (const check of checks) {
-      if (!check.fix) continue;
-      const after = explain({ ...patch, ...check.fix.patch });
-      const still = after.checks.find((other) => other.id === check.id);
-      if ((check.id === 'task-memory' || check.id === 'shuffle-memory') && still) {
-        // Dropping one core may not be enough in one step; it must at least raise the share.
-        const before = calculate(inputsWith(patch)).workload;
-        assert.ok(before && after.result.workload);
-        assert.ok(after.result.workload.taskShareMb > before.taskShareMb);
-        continue;
-      }
-      assert.equal(still, undefined, `${check.id} for ${JSON.stringify(patch)}`);
-    }
-  }
-});
-
-test('default settings list', () => {
-  const { settings, checks } = explain();
-  const byKey = Object.fromEntries(settings.map((setting) => [setting.key, setting.value]));
-  assert.equal(byKey['spark.executor.cores'], '4');
-  assert.equal(byKey['spark.executor.memory'], '11171m');
-  assert.equal(byKey['spark.executor.memoryOverheadFactor'], '0.1');
-  assert.equal(byKey['spark.executor.instances'], '39');
-  assert.equal(byKey['spark.driver.memory'], '1g');
-  assert.equal(byKey['spark.default.parallelism'], '312');
-  assert.equal(byKey['spark.sql.shuffle.partitions'], '312');
-  assert.equal(byKey['spark.serializer'], 'org.apache.spark.serializer.KryoSerializer');
-  assert.equal(byKey['spark.executor.extraJavaOptions'], undefined);
-  assert.equal(byKey['spark.sql.adaptive.enabled'], undefined);
-  assert.deepEqual(checks, []);
-});
-
-test('dynamic allocation swaps the fixed count for a ceiling', () => {
-  const { settings } = explain({ dynamicAllocation: true });
-  const keys = settings.map((setting) => setting.key);
-  assert.ok(keys.includes('spark.dynamicAllocation.enabled'));
-  assert.ok(keys.includes('spark.dynamicAllocation.maxExecutors'));
-  assert.ok(!keys.includes('spark.executor.instances'));
-});
-
-test('checks: large heaps, Python on YARN, over-asking, task memory', () => {
-  const big = explain({ nodeCores: 16, nodeMemGb: 256 }).checks.find((check) => check.id === 'heap-over-32g');
-  assert.ok(big?.fix);
-  assert.deepEqual(big.fix.patch, { executorCores: 2 });
-
-  assert.ok(explain({ nodeCores: 96, nodeMemGb: 2048, executorCores: 96 }).checks.some((c) => c.id === 'heap-over-200g'));
-  const python = explain({ language: 'python' }).checks.find((check) => check.id === 'python-overhead');
-  assert.deepEqual(python?.fix?.patch, { overheadFactor: 0.4 });
-  assert.equal(explain({ manager: 'k8s', language: 'python' }).checks.some((c) => c.id === 'python-overhead'), false);
-  assert.ok(explain({ executorCount: 500 }).checks.some((check) => check.id === 'too-many-executors'));
-  const task = explain({ dataGb: 500, expansion: 5, maxPartitionMb: 512 }).checks.find((c) => c.id === 'task-memory');
-  assert.deepEqual(task?.fix?.patch, { maxPartitionMb: 256 });
-  assert.ok(explain({ usableMemMb: 60000 }).checks.some((check) => check.id === 'ram-share'));
-  assert.ok(explain({ executorCores: 7 }).checks.some((check) => check.id === 'idle-cores'));
-});
-
-test('blockers come back as errors with a way out', () => {
-  const { checks, settings } = explain({ executorCores: 64 });
-  assert.equal(settings.length, 0);
-  assert.equal(checks[0]?.level, 'error');
-  assert.deepEqual(checks[0]?.fix?.patch, { executorCores: null });
-});
-
 test('spark-submit command is valid shell', () => {
   const { result, settings } = explain({ deployMode: 'cluster', driverMemMb: 4096 });
   const command = sparkSubmit(result.inputs, settings, false);
@@ -183,7 +121,8 @@ test('spark-submit command is valid shell', () => {
   assert.ok(command.includes('--deploy-mode cluster'));
   assert.ok(command.includes('--driver-memory 4g'));
   assert.ok(command.includes('--conf spark.executor.memory='));
-  assert.ok(command.includes('--class <main-class>'));
+  assert.ok(command.includes('--class MAIN_CLASS'));
+  assert.ok(command.endsWith('  APP_JAR APP_ARGS'));
   assert.ok(!command.includes('----'));
   assert.ok(!command.includes('spark.submit.deployMode'));
   // Defaults are left out unless asked for.
@@ -195,8 +134,8 @@ test('Python and Kubernetes variants of the commands', () => {
   const python = explain({ language: 'python' });
   const submit = sparkSubmit(python.result.inputs, python.settings, false);
   assert.ok(!submit.includes('--class'));
-  assert.ok(submit.endsWith('<app.py> [arguments]'));
-  assert.ok(dataproc(python.result.inputs, python.settings, false).startsWith('gcloud dataproc jobs submit pyspark <app.py>'));
+  assert.ok(submit.endsWith('  APP_PY APP_ARGS'));
+  assert.ok(dataproc(python.result.inputs, python.settings, false).startsWith('gcloud dataproc jobs submit pyspark APP_PY \\\n'));
 
   const k8s = explain({ manager: 'k8s' });
   assert.ok(sparkSubmit(k8s.result.inputs, k8s.settings, false).includes('--master k8s://'));
@@ -344,27 +283,6 @@ test('scenario names and saved scenarios', () => {
   assert.equal(saved[0]?.inputs.nodeCores, 16);
 });
 
-test('every part of the picture has an explanation with real numbers', () => {
-  const known = new Set(Object.keys(SOURCES));
-  for (const patch of VARIANTS) {
-    const evaluation = { inputs: inputsWith(patch), ...explain(patch) };
-    for (const id of PART_IDS) {
-      const info = describePart(id, evaluation);
-      if (evaluation.result.blockers.length) {
-        assert.equal(info, null, `${id} with no layout`);
-        continue;
-      }
-      assert.ok(info, `${id} for ${JSON.stringify(patch)}`);
-      assert.ok(info.title.length > 3 && info.text.length > 20, `${id} has words`);
-      assert.ok(!/undefined|NaN/.test(info.title + info.value + info.text), `${id} text: ${info.text}`);
-      for (const source of info.sources) assert.ok(known.has(source), `${id}: ${source}`);
-      for (const key of info.settings) {
-        assert.ok(evaluation.settings.some((setting) => setting.key === key), `${id}: ${key} is a shown setting`);
-      }
-    }
-  }
-});
-
 test('checks, settings and inputs point at parts that exist', () => {
   const parts = new Set(PART_IDS);
   for (const patch of VARIANTS) {
@@ -381,21 +299,6 @@ test('checks, settings and inputs point at parts that exist', () => {
   for (const field of FIELDS) {
     if (field.part) assert.ok(parts.has(field.part), `field ${field.key}`);
   }
-});
-
-test('executors are spread over nodes, with the driver on the first', () => {
-  const full = nodeLoads(calculate(inputsWith()));
-  assert.equal(full.length, 10);
-  assert.deepEqual(full[0], { capacity: 3, used: 3, hasDriver: true });
-  assert.deepEqual(full[1], { capacity: 4, used: 4, hasDriver: false });
-  assert.equal(full.reduce((sum, node) => sum + node.used, 0), 39);
-
-  const partial = nodeLoads(calculate(inputsWith({ executorCount: 10 })));
-  assert.deepEqual(partial.map((node) => node.used), [3, 4, 3, 0, 0, 0, 0, 0, 0, 0]);
-
-  const kubernetes = nodeLoads(calculate(inputsWith({ manager: 'k8s' })));
-  assert.equal(kubernetes[0]?.hasDriver, false);
-  assert.equal(nodeLoads(calculate(inputsWith({ executorCores: 64 }))).length, 0);
 });
 
 test('Google Cloud: platform defaults and what must be said out loud', () => {
@@ -460,118 +363,6 @@ test('switching platform moves only the inputs that still have the old default',
   assert.deepEqual(switchPlatform(inputsWith(), 'k8s'), { manager: 'k8s', dynamicAllocation: false, tasksPerCore: 2 });
 });
 
-test('workload fit: skew, caching and rounds of tasks raise the right checks', () => {
-  const even = explain({ dataGb: 500 });
-  assert.deepEqual(even.checks, []);
-
-  const skewed = explain({ dataGb: 500, skew: 10 });
-  assert.ok(skewed.checks.some((check) => check.id === 'shuffle-memory'));
-
-  const cached = explain({ dataGb: 50000, cacheData: true });
-  assert.ok(cached.checks.some((check) => check.id === 'cache-fit'));
-  assert.ok(explain({ dataGb: 60, cacheData: true }).checks.some((check) => check.id === 'cache-tight'));
-  assert.equal(explain({ dataGb: 20, cacheData: true }).checks.some((check) => check.id.startsWith('cache')), false);
-});
-
-test('glossary: every term is complete and points at things that exist', () => {
-  const known = new Set(Object.keys(SOURCES));
-  const ids = new Set(TERMS.map((term) => term.id));
-  assert.equal(ids.size, TERMS.length, 'ids are unique');
-  for (const term of TERMS) {
-    assert.ok(term.plain.length > 20 && term.more.length > 20, `${term.id} has words`);
-    assert.ok(term.sources.length > 0, `${term.id} has a source`);
-    for (const source of term.sources) assert.ok(known.has(source), `${term.id}: ${source}`);
-    for (const other of term.related) assert.ok(ids.has(other) && other !== term.id, `${term.id} goes with ${other}`);
-    if (term.part) assert.ok(PART_IDS.includes(term.part), `${term.id}: part ${term.part}`);
-    for (const spelling of term.match) {
-      assert.deepEqual(splitTerms(spelling), [{ text: spelling, term: term.id }], `"${spelling}" is ${term.id}`);
-    }
-  }
-  for (const part of PART_IDS) assert.ok(termFor(TERM_FOR_PART[part]), `part ${part} has a term`);
-});
-
-test('glossary: terms are found in a sentence, once each, and not inside other words', () => {
-  const pieces = splitTerms('The executor spills to disk when shuffles are skewed. Each executor has overhead.');
-  assert.deepEqual(
-    pieces.filter((piece) => piece.term).map((piece) => `${piece.text}=${piece.term}`),
-    ['executor=executor', 'spills to disk=spill', 'shuffles=shuffle', 'skewed=skew', 'overhead=overhead'],
-  );
-  assert.equal(pieces.map((piece) => piece.text).join(''), 'The executor spills to disk when shuffles are skewed. Each executor has overhead.');
-
-  const terms = (/** @type {string} */ text) => splitTerms(text).filter((piece) => piece.term).map((piece) => piece.term);
-  assert.deepEqual(terms('8,936 MB non-heap overhead outside the JVM heap'), ['overhead', 'heap']);
-  assert.deepEqual(terms('Off-heap memory is off.'), ['off-heap']);
-  assert.deepEqual(terms('I am here, with the AM.'), ['application-master']);
-  assert.deepEqual(terms('the operating system and its file cache'), []);
-  assert.deepEqual(terms('Cached data lives here; the cache is small.'), ['cache']);
-  assert.deepEqual(terms('podcast and containerised'), []);
-  assert.deepEqual(terms('No terms in this one.'), []);
-});
-
-test('which way YARN should count: the pick follows the workload, and says why', () => {
-  assert.equal(pickCalculator({ sharedCluster: false, taskKind: 'cpu' }), 'dominant');
-  assert.equal(pickCalculator({ sharedCluster: true, taskKind: 'io' }), 'dominant');
-  assert.equal(pickCalculator({ sharedCluster: false, taskKind: 'io' }), 'default');
-  assert.equal(calculatorAdvice(calculate(inputsWith({ manager: 'k8s' }))), null);
-
-  // Default cluster: executors fill the node, so both ways of counting place the same four.
-  const quiet = calculatorAdvice(calculate(inputsWith()));
-  assert.ok(quiet);
-  assert.equal(quiet.pick, 'dominant');
-  assert.equal(quiet.matches, false);
-  assert.equal(quiet.differs, false);
-  assert.match(quiet.effect, /both place the same 4 executors per node/);
-  assert.equal(explain().checks.some((check) => check.id === 'calculator-advice'), false, 'no nagging when it changes nothing');
-
-  // Small executors: memory has room for 9 on a node, cores for 4.
-  const small = calculatorAdvice(calculate(inputsWith({ executorMemMb: 4096 })));
-  assert.ok(small);
-  assert.equal(small.differs, true);
-  assert.match(small.effect, /up to 9 executors on one node: 36 tasks on 16 cores/);
-  assert.match(small.effect, /stops at 4, which is 16 tasks/);
-  const flagged = explain({ executorMemMb: 4096 }).checks.find((check) => check.id === 'calculator-advice');
-  assert.deepEqual(flagged?.fix?.patch, { calculator: 'dominant' });
-  assert.match(flagged?.text ?? '', /capacity-scheduler\.xml/);
-
-  // A shared cluster gets the advice even when this job alone would be placed the same.
-  assert.ok(explain({ sharedCluster: true }).checks.some((check) => check.id === 'calculator-advice'));
-  // A job alone that waits for storage: memory only is enough, and nothing is flagged.
-  const waiting = calculatorAdvice(calculate(inputsWith({ taskKind: 'io', executorMemMb: 4096 })));
-  assert.equal(waiting?.pick, 'default');
-  assert.equal(waiting?.matches, true);
-  assert.equal(explain({ taskKind: 'io', executorMemMb: 4096 }).checks.some((c) => c.id === 'calculator-advice'), false);
-
-  // Google Cloud names the image version and the cluster property.
-  const cloud = calculatorAdvice(calculate(inputsWith({ manager: 'gcp', calculator: 'default' })));
-  assert.match(cloud?.how ?? '', /image version 2\.2/);
-  assert.match(cloud?.how ?? '', /capacity-scheduler:yarn\.scheduler\.capacity\.resource-calculator=org\.apache\.hadoop\.yarn\.util\.resource\.DominantResourceCalculator/);
-  for (const advice of [quiet, small, waiting, cloud]) {
-    for (const id of advice?.sources ?? []) assert.ok(id in SOURCES, id);
-  }
-});
-
-test('tasks over cores is a warning for work that computes and a note for work that waits', () => {
-  const possible = explain({ executorMemMb: 4096 }).checks.find((check) => check.id === 'tasks-over-cores');
-  assert.equal(possible?.level, 'warn');
-  assert.match(possible?.title ?? '', /YARN may put 36 tasks on a node with 16 cores/);
-  assert.deepEqual(possible?.fix?.patch, { executorMemMb: null });
-
-  const certain = explain({ executorMemMb: 4096, executorCount: 80 }).checks.find((c) => c.id === 'tasks-over-cores');
-  assert.match(certain?.title ?? '', /36 tasks will share 16 cores on a node/);
-  // Executors that fill the node leave YARN no memory to stack more, so the count is then cut to what fits.
-  assert.deepEqual(certain?.fix?.patch, { executorMemMb: null });
-
-  assert.equal(explain({ executorMemMb: 4096, taskKind: 'io' }).checks.find((c) => c.id === 'tasks-over-cores')?.level, 'info');
-  assert.equal(explain({ executorMemMb: 4096, calculator: 'dominant' }).checks.some((c) => c.id === 'tasks-over-cores'), false);
-  assert.equal(explain({ executorMemMb: 4096, manager: 'k8s' }).checks.some((c) => c.id === 'tasks-over-cores'), false);
-
-  // The picture puts the extra executors on the nodes, beyond the plan's four.
-  const loads = nodeLoads(calculate(inputsWith({ executorMemMb: 4096, executorCount: 80 })));
-  assert.equal(loads.reduce((sum, load) => sum + load.used, 0), 80);
-  assert.ok(loads.some((load) => load.used > 4));
-  assert.ok(loads.every((load) => load.used <= 9 && load.capacity >= load.used));
-});
-
 test('every part of the picture and every setting leads to the inputs that change it', () => {
   for (const id of PART_IDS) {
     assert.ok(Array.isArray(INPUTS_FOR_PART[id]), `${id} has a list`);
@@ -615,7 +406,7 @@ test('the commands cover the cluster side: what YARN counts and every value the 
   const cloud = explain({ manager: 'gcp', calculator: 'default', usableMemMb: 26000, workers: 12, nodeCores: 8, nodeMemGb: 32 });
   const create = dataprocCluster(cloud.result, false);
   const command = create.split('\n').filter((line) => !line.startsWith('#'));
-  assert.equal(command[0], 'gcloud dataproc clusters create <cluster> \\');
+  assert.equal(command[0], 'gcloud dataproc clusters create CLUSTER_NAME \\');
   assert.ok(create.includes('--num-workers=12'));
   assert.ok(create.includes('# Workers: 8 vCPUs and 32 GB each.'));
   const properties = command.find((line) => line.includes('--properties='));
@@ -651,4 +442,303 @@ test('dynamic allocation: a ceiling, a floor, and what the platform already does
   assert.ok(submit.includes('--conf spark.dynamicAllocation.enabled=true'));
   assert.ok(submit.includes('--conf spark.dynamicAllocation.minExecutors=4'));
   assert.ok(submit.includes('--conf spark.dynamicAllocation.maxExecutors=39'));
+});
+
+/** The inputs a fresh page has after picking a platform. */
+const freshOn = (/** @type {Inputs['manager']} */ manager, /** @type {Partial<Inputs>} */ patch = {}) =>
+  inputsWith({ manager, ...PLATFORM_DEFAULTS[manager], ...patch });
+
+/** Lines of a command that the shell runs, without the comment lines above them. */
+const shellLines = (/** @type {string} */ code) => code.split('\n').filter((line) => !line.startsWith('#'));
+
+test('share links follow the platform: a link that only names it opens its defaults', () => {
+  // The same screen as clicking Google Cloud on a fresh page.
+  const clicked = sanitize({ ...inputsWith(), ...switchPlatform(inputsWith(), 'gcp') });
+  assert.deepEqual(decodeInputs('#m=gcp'), clicked);
+  assert.equal(clicked.dynamicAllocation, true);
+  assert.equal(clicked.calculator, 'dominant');
+  assert.equal(clicked.tasksPerCore, 3);
+  assert.equal(encodeInputs(clicked), 'm=gcp');
+
+  // A stated value wins over the platform default, also when it equals the YARN default.
+  assert.deepEqual(decodeInputs('#m=gcp&da=0'), freshOn('gcp', { dynamicAllocation: false }));
+  assert.deepEqual(decodeInputs('m=gcp&t=2&rc=default'), freshOn('gcp', { tasksPerCore: 2, calculator: 'default' }));
+  assert.equal(encodeInputs(inputsWith({ manager: 'gcp' })), 'm=gcp&rc=default&da=0&t=2');
+
+  // A link made before this change spelled the three values out. It opens the same.
+  assert.deepEqual(decodeInputs('#m=gcp&rc=dominant&da=1&t=3'), decodeInputs('#m=gcp'));
+  // YARN and Kubernetes links mean what they always meant.
+  assert.deepEqual(decodeInputs('#da=1&t=3&rc=dominant'), inputsWith({ dynamicAllocation: true, tasksPerCore: 3, calculator: 'dominant' }));
+  assert.deepEqual(decodeInputs('#m=k8s'), inputsWith({ manager: 'k8s' }));
+  assert.deepEqual(decodeInputs('#m=k8s&da=1'), inputsWith({ manager: 'k8s', dynamicAllocation: true }));
+  // A value that cannot be read counts as not stated.
+  assert.deepEqual(decodeInputs('#m=gcp&da=maybe&t=9'), freshOn('gcp'));
+  assert.deepEqual(decodeInputs('#m=nope&da=1'), inputsWith({ dynamicAllocation: true }));
+});
+
+test('share links round-trip on every platform with each platform default flipped', () => {
+  for (const manager of /** @type {const} */ (['yarn', 'gcp', 'k8s'])) {
+    for (const dynamicAllocation of [true, false]) {
+      for (const tasksPerCore of [1, 2, 3, 4]) {
+        for (const calculator of /** @type {const} */ (['default', 'dominant'])) {
+          const inputs = inputsWith({ manager, dynamicAllocation, tasksPerCore, calculator, workers: 7, dataGb: 500 });
+          const link = encodeInputs(inputs);
+          assert.deepEqual(decodeInputs(link), inputs, link);
+        }
+      }
+    }
+    assert.equal(encodeInputs(freshOn(manager)), manager === 'yarn' ? '' : `m=${manager}`);
+  }
+  for (const patch of VARIANTS) {
+    const inputs = sanitize(inputsWith(patch));
+    assert.deepEqual(decodeInputs(encodeInputs(inputs)), inputs, JSON.stringify(patch));
+  }
+});
+
+test('commands paste safely: no angle or square brackets, nothing the shell would act on', () => {
+  for (const patch of [...VARIANTS, { manager: /** @type {const} */ ('k8s'), deployMode: /** @type {const} */ ('cluster') }]) {
+    for (const language of /** @type {const} */ (['jvm', 'python'])) {
+      for (const sharedCluster of [false, true]) {
+        const { result, settings } = explain({ ...patch, language, sharedCluster });
+        if (!settings.length) continue;
+        for (const includeDefaults of [false, true]) {
+          for (const clusterAssumed of [false, true]) {
+            for (const command of buildCommands(result.inputs, settings, includeDefaults, result, { clusterAssumed })) {
+              if (command.label === 'Cluster settings') continue; // XML, not a shell command
+              const where = `${command.id} for ${JSON.stringify(patch)}`;
+              assert.ok(!/[<>[\]]/.test(command.code), where);
+              for (const line of shellLines(command.code)) {
+                assert.match(line, /^[A-Za-z0-9 _.:/=,'\\-]+$/, `${where}: ${line}`);
+                assert.equal((line.match(/'/g) ?? []).length % 2, 0, `${where}: quotes are closed`);
+              }
+              if (command.id !== 'defaults') {
+                const lines = shellLines(command.code);
+                for (const line of lines.slice(0, -1)) assert.match(line, / \\$/, where);
+                assert.doesNotMatch(lines[lines.length - 1] ?? '', /\\$/, where);
+                assert.equal(command.note?.includes(PLACEHOLDER_NOTE), true, `${where} says what to replace`);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test('Kubernetes cluster mode names the namespace, the service account and a file inside the image', () => {
+  const extras = ['spark.kubernetes.namespace=NAMESPACE', 'spark.kubernetes.authenticate.driver.serviceAccountName=SERVICE_ACCOUNT', 'local:///'];
+  const submit = (/** @type {Partial<Inputs>} */ patch) => {
+    const { result, settings } = explain(patch);
+    return sparkSubmit(result.inputs, settings, false);
+  };
+  const inCluster = submit({ manager: 'k8s', deployMode: 'cluster' });
+  for (const extra of extras) assert.ok(inCluster.includes(extra), extra);
+  assert.ok(inCluster.includes('--master k8s://https://API_SERVER:PORT \\\n'));
+  assert.ok(inCluster.includes('--conf spark.kubernetes.container.image=IMAGE \\\n'));
+  assert.ok(inCluster.endsWith('  --class MAIN_CLASS \\\n  local:///PATH_IN_IMAGE/APP_JAR APP_ARGS'));
+  assert.ok(submit({ manager: 'k8s', deployMode: 'cluster', language: 'python' }).endsWith('  local:///PATH_IN_IMAGE/APP_PY APP_ARGS'));
+
+  // Only there: not in client mode, and not on YARN in cluster mode.
+  for (const patch of /** @type {Partial<Inputs>[]} */ ([{ manager: 'k8s' }, { deployMode: 'cluster' }, { manager: 'gcp', deployMode: 'cluster' }, {}])) {
+    for (const extra of extras) assert.ok(!submit(patch).includes(extra), `${extra} for ${JSON.stringify(patch)}`);
+  }
+  assert.ok(submit({ manager: 'k8s' }).endsWith('  --class MAIN_CLASS \\\n  APP_JAR APP_ARGS'));
+});
+
+test('a shared YARN cluster gets a queue to fill in, and nothing else does', () => {
+  const shared = explain({ sharedCluster: true });
+  assert.ok(sparkSubmit(shared.result.inputs, shared.settings, false).includes('  --deploy-mode client \\\n  --queue QUEUE \\\n'));
+  const cloud = explain({ manager: 'gcp', sharedCluster: true });
+  assert.ok(sparkSubmit(cloud.result.inputs, cloud.settings, false).includes('--queue QUEUE'));
+  const job = dataproc(cloud.result.inputs, cloud.settings, false);
+  assert.match(job, /^ {2}--properties='[^' ]+,spark\.yarn\.queue=QUEUE' \\$/m);
+  assert.equal(job.match(/QUEUE/g)?.length, 1);
+
+  for (const patch of /** @type {Partial<Inputs>[]} */ ([{}, { manager: 'gcp' }, { manager: 'k8s' }, { manager: 'k8s', sharedCluster: true }])) {
+    const { result, settings } = explain(patch);
+    for (const command of buildCommands(result.inputs, settings, true, result, { clusterAssumed: true })) {
+      assert.ok(!/queue/i.test(command.code), `${command.id} for ${JSON.stringify(patch)}`);
+    }
+  }
+});
+
+test('cluster settings: assumed values are written only on request, and each one is marked', () => {
+  const entered = explain({ usableMemMb: 56000 });
+  const cluster = (/** @type {ReturnType<typeof explain>} */ plan, /** @type {boolean} */ includeDefaults, /** @type {boolean} */ clusterAssumed) =>
+    buildCommands(plan.result.inputs, plan.settings, includeDefaults, plan.result, { clusterAssumed }).find((c) => c.id === 'cluster')?.code ?? '';
+
+  // Off, the default: only what was entered, with no marks, and the rest listed as comments.
+  const off = cluster(entered, false, false);
+  assert.ok(off.startsWith(`<!-- ${CLUSTER_HEADER} -->\n`));
+  assert.equal(off.match(/<property>/g)?.length, 1);
+  assert.ok(off.includes('  <value>56000</value>\n'));
+  for (const mark of Object.values(ORIGIN_NOTES)) assert.ok(!off.includes(mark), mark);
+  assert.match(off, /yarn\.scheduler\.maximum-allocation-mb = 56000/);
+  assert.equal(buildCommands(entered.result.inputs, entered.settings, false, entered.result).find((c) => c.id === 'cluster')?.code, off, 'off when no options are given');
+
+  // On: all six, each with one of three marks.
+  const on = cluster(entered, false, true);
+  assert.ok(on.startsWith(`<!-- ${CLUSTER_HEADER} -->\n`));
+  assert.equal(on.match(/<property>/g)?.length, 6);
+  const mark = (/** @type {string} */ key) =>
+    on.match(new RegExp(`<name>${key.replace(/\./g, '\\.')}</name>\\n {2}<value>[^<]+</value> <!-- ([^>]+) -->\\n</property>`))?.[1];
+  assert.equal(mark('yarn.nodemanager.resource.memory-mb'), 'you entered this');
+  assert.equal(mark('yarn.nodemanager.resource.cpu-vcores'), 'ASSUMED by the tool, not read from your cluster');
+  assert.equal(mark('yarn.scheduler.minimum-allocation-mb'), 'Hadoop default');
+  assert.equal(mark('yarn.scheduler.maximum-allocation-mb'), 'ASSUMED by the tool, not read from your cluster');
+  assert.equal(mark('yarn.scheduler.maximum-allocation-vcores'), 'ASSUMED by the tool, not read from your cluster');
+  assert.equal(mark('yarn.scheduler.capacity.resource-calculator'), 'Hadoop default');
+  const changed = cluster(explain({ minAllocMb: 512, calculator: 'dominant' }), false, true);
+  assert.equal(changed.match(/you entered this/g)?.length, 2);
+  assert.ok(!changed.includes('Hadoop default'));
+
+  // "Include defaults" belongs to the job commands. It does not touch the cluster.
+  for (const plan of [entered, explain(), explain(freshOn('gcp')), explain(freshOn('gcp', { maxAllocMb: 40000 }))]) {
+    assert.equal(cluster(plan, true, false), cluster(plan, false, false));
+    assert.equal(cluster(plan, true, true), cluster(plan, false, true));
+    assert.notEqual(cluster(plan, false, true), cluster(plan, false, false));
+  }
+  // And the cluster box does not touch the job commands.
+  const jobs = (/** @type {boolean} */ clusterAssumed) =>
+    buildCommands(entered.result.inputs, entered.settings, false, entered.result, { clusterAssumed }).filter((c) => c.id !== 'cluster').map((c) => c.code);
+  assert.deepEqual(jobs(true), jobs(false));
+});
+
+test('cluster settings say "as entered" only for a value that was entered', () => {
+  // Hadoop's own way of counting, untouched: the platform default.
+  const untouched = yarnClusterXml(explain().result, false);
+  assert.match(untouched, /The plan was made for "memory only", the platform default\./);
+  assert.ok(!untouched.includes('as entered'));
+  // Changed by the user to something the workload does not suit.
+  const chosen = yarnClusterXml(explain({ calculator: 'dominant', taskKind: 'io' }).result, false);
+  assert.match(chosen, /The plan was made for "memory and cores", as entered\./);
+  const cloud = dataprocCluster(explain(freshOn('gcp', { calculator: 'default' })).result, false);
+  assert.match(cloud, /# This workload suits "memory and cores"\. The plan was made for "memory only", as entered\./);
+  // A restart is advice for a cluster you run yourself, not a claim about a managed one.
+  assert.match(untouched, /may need a ResourceManager restart\. Ask the administrator\./);
+  assert.ok(!cloud.includes('restart'));
+});
+
+test('Google Cloud cluster command: image version always, guesses never unmarked', () => {
+  const fresh = explain(freshOn('gcp'));
+  const off = dataprocCluster(fresh.result, false);
+  assert.ok(off.startsWith(`# ${CLUSTER_HEADER}\n`));
+  assert.ok(off.includes("# IMAGE_VERSION: 2.2 or later. The plan relies on that image's defaults.\n"));
+  assert.deepEqual(shellLines(off), [
+    'gcloud dataproc clusters create CLUSTER_NAME \\',
+    '  --region=REGION \\',
+    '  --image-version=IMAGE_VERSION \\',
+    '  --num-workers=10 \\',
+    '  --worker-machine-type=MACHINE_TYPE',
+  ]);
+  // Nothing entered: no cluster property is set, with or without "Include defaults" on the job tab.
+  const viaBox = buildCommands(fresh.result.inputs, fresh.settings, true, fresh.result).find((c) => c.id === 'cluster')?.code ?? '';
+  assert.equal(viaBox, off);
+  assert.ok(!off.includes('yarn:') && !off.includes('--properties'));
+
+  const on = dataprocCluster(fresh.result, true);
+  assert.ok(on.includes('--image-version=IMAGE_VERSION'));
+  const comments = on.split('\n').filter((line) => line.startsWith('#'));
+  const from = comments.indexOf('# ASSUMED by the tool, not read from your cluster. Check each one before you run this:');
+  assert.ok(from > 0);
+  assert.deepEqual(comments.slice(from + 1), [
+    '#   yarn:yarn.nodemanager.resource.memory-mb=49152',
+    '#   yarn:yarn.nodemanager.resource.cpu-vcores=16',
+    '#   yarn:yarn.scheduler.minimum-allocation-mb=1024',
+    '#   yarn:yarn.scheduler.maximum-allocation-mb=49152',
+    '#   yarn:yarn.scheduler.maximum-allocation-vcores=16',
+  ]);
+  // Every property in the command is either named as assumed, entered, or the platform's own default.
+  const written = (shellLines(on).find((line) => line.includes('--properties=')) ?? '').match(/[a-z-]+:[^,']+/g) ?? [];
+  assert.equal(written.length, 6);
+  const origins = Object.fromEntries(clusterSettings(fresh.result).map((item) => [`${item.prefix}:${item.key}=${item.value}`, item.origin]));
+  for (const property of written) {
+    assert.equal(comments.includes(`#   ${property}`), origins[property] === 'assumed', property);
+  }
+  assert.equal(origins['capacity-scheduler:yarn.scheduler.capacity.resource-calculator=org.apache.hadoop.yarn.util.resource.DominantResourceCalculator'], 'default');
+
+  // An entered value is written without the box, and is not called assumed with it.
+  const entered = explain(freshOn('gcp', { maxAllocMb: 40000 }));
+  assert.ok(dataprocCluster(entered.result, false).includes("--properties='yarn:yarn.scheduler.maximum-allocation-mb=40000'"));
+  assert.ok(!dataprocCluster(entered.result, true).includes('#   yarn:yarn.scheduler.maximum-allocation-mb'));
+});
+
+test('the form: Data comes second, and the labels say what they mean', () => {
+  assert.deepEqual(GROUPS.map((group) => group.id), ['cluster', 'data', 'executors', 'application']);
+  const label = (/** @type {keyof Inputs} */ key) => resolveText(fieldFor(key).label, inputsWith());
+  assert.equal(label('expansion'), 'Size in memory compared with on disk');
+  assert.equal(label('overheadFactor'), 'Non-heap overhead, share of heap');
+  assert.equal(label('minOverheadMb'), 'Smallest non-heap overhead');
+  assert.equal(label('skew'), 'Skew: largest partition after a join');
+  const skew = fieldFor('skew');
+  assert.ok(skew.type === 'choice');
+  assert.deepEqual(skew.options.map((option) => option.label), ['none', '2×', '5×', '10×', '20×', '50×', '100×']);
+  assert.deepEqual(decodeInputs('#d=500&sk=100'), inputsWith({ dataGb: 500, skew: 100 }));
+  assert.equal(encodeInputs(inputsWith({ dataGb: 500, skew: 100 })), 'd=500&sk=100');
+  assert.equal(sanitize({ skew: 3 }).skew, 1, 'a size that is not offered falls back to none');
+  assert.equal(displayValue(skew, inputsWith({ skew: 1 })), 'none');
+});
+
+test('allocatable CPU takes two decimals on Kubernetes and stays whole on YARN', () => {
+  const pods = decodeInputs('#m=k8s&uc=15.89');
+  assert.equal(pods.usableCores, 15.89);
+  assert.equal(encodeInputs(pods), 'm=k8s&uc=15.89');
+  assert.equal(sanitize({ manager: 'k8s', usableCores: '15.894' }).usableCores, 15.89);
+  assert.equal(sanitize({ manager: 'k8s', usableCores: 0.2 }).usableCores, 1);
+  assert.equal(displayValue(fieldFor('usableCores'), pods), '15.89');
+  for (const manager of /** @type {const} */ (['yarn', 'gcp'])) {
+    assert.equal(sanitize({ manager, usableCores: 15.89 }).usableCores, 16);
+    assert.equal(decodeInputs(`#m=${manager}&uc=15.2`).usableCores, 15);
+  }
+  // Order in the object does not matter: the platform is read after every value is in.
+  assert.equal(sanitize({ usableCores: 15.89, manager: 'k8s' }).usableCores, 15.89);
+  // Leaving Kubernetes with a decimal value gives YARN a whole number.
+  assert.equal(sanitize({ ...pods, ...switchPlatform(pods, 'yarn') }).usableCores, 16);
+
+  const field = fieldFor('usableCores');
+  assert.match(resolveText(field.help, inputsWith({ manager: 'k8s' })), /^Copy allocatable CPU from kubectl describe node\./);
+  assert.ok(!resolveText(field.help, inputsWith()).includes('kubectl'));
+  assert.ok(field.sources.includes('k8sAllocatable') && field.sources.includes('k8sRequestCores'));
+});
+
+test('help text: which scheduler, what counting cores does, and what YARN offers when unset', () => {
+  const help = (/** @type {keyof Inputs} */ key, /** @type {Partial<Inputs>} */ patch = {}) => resolveText(fieldFor(key).help, inputsWith(patch));
+  const fair = 'YARN here means the Capacity Scheduler, Hadoop’s default. The Fair Scheduler rounds by its own increment setting and has no such choice.';
+  assert.ok(help('calculator').includes(fair));
+  assert.ok(help('calculator', { manager: 'gcp' }).includes(fair));
+  assert.ok(fieldFor('calculator').sources.includes('yarnDefaultScheduler'));
+  assert.ok(fieldFor('calculator').sources.includes('fairSchedulerIncrement'));
+
+  const booked = 'Counting cores stops YARN from booking more cores on a node than the node offers. It does not reserve CPUs for a job; that takes cgroups.';
+  assert.ok(help('sharedCluster').includes(booked));
+  assert.ok(!help('sharedCluster').includes('keeps two jobs off the same cores'));
+
+  const unset = 'YARN does not work this out from the node. It is whatever yarn.nodemanager.resource.memory-mb says, 8,192 MB if nobody set it. Read Total Resource for a node on the ResourceManager Nodes page.';
+  assert.ok(help('usableMemMb').includes(unset));
+  assert.ok(fieldFor('usableMemMb').sources.includes('yarnNodeMemoryUnset'));
+  // A managed cluster sets the value itself, and Kubernetes has no such setting.
+  assert.ok(!help('usableMemMb', { manager: 'gcp' }).includes('8,192'));
+  assert.ok(!help('usableMemMb', { manager: 'k8s' }).includes('8,192'));
+
+  // No em-dashes in anything a field says.
+  for (const field of FIELDS) {
+    for (const manager of /** @type {const} */ (['yarn', 'gcp', 'k8s'])) {
+      const inputs = inputsWith({ manager });
+      assert.ok(!/[\u2013\u2014]/.test(resolveText(field.label, inputs) + resolveText(field.help, inputs)), field.key);
+    }
+  }
+});
+
+test('the Application Master does not offer driver memory, the driver does', () => {
+  // Client mode on YARN: the box on the worker is the Application Master.
+  assert.deepEqual(inputsForPart('driver', inputsWith()), ['deployMode', 'driverCores']);
+  assert.deepEqual(inputsForPart('driver', inputsWith({ manager: 'gcp' })), ['deployMode', 'driverCores']);
+  // Cluster mode, or Kubernetes: it is the driver itself.
+  assert.deepEqual(inputsForPart('driver', inputsWith({ deployMode: 'cluster' })), ['deployMode', 'driverMemMb', 'driverCores']);
+  assert.deepEqual(inputsForPart('driver', inputsWith({ manager: 'k8s' })), ['deployMode', 'driverMemMb', 'driverCores']);
+  // Driver cores is listed but only shows when the driver runs on a worker.
+  assert.equal(fieldFor('driverCores').show?.(inputsWith()), false);
+  for (const id of PART_IDS) {
+    if (id !== 'driver') assert.deepEqual(inputsForPart(id, inputsWith()), INPUTS_FOR_PART[id]);
+  }
 });

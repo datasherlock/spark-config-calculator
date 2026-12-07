@@ -1,29 +1,54 @@
 // @ts-check
 /** The dialog that hands over the result as commands to copy. */
 import { buildCommands } from './export.js';
-import { createSegmented, h, icon, setText } from './dom.js';
+import { createSegmented, h, icon, reconcile, setIcon, setText } from './dom.js';
+import { kindOf, rankedWarnings, warningLine, withWarnings } from './summary.js';
 
 /**
  * @typedef {import('./model.js').Model} Model
  * @typedef {import('./model.js').Actions} Actions
+ * @typedef {import('./explain.js').Check} Check
  */
+
+/** The tab that holds settings of the cluster, not of the job. */
+const CLUSTER_TAB = 'cluster';
 
 /**
  * @param {Actions} actions
  * @returns {{ el: HTMLDialogElement, open: () => void, update: (model: Model) => void }}
  */
 export function createCommands(actions) {
+  /** @type {Model | null} */
+  let model = null;
+  // Kept here, not in the shared state: it changes what is written for the cluster, so it starts
+  // unticked every time the page loads.
+  let clusterAssumed = false;
+
   const tabs = createSegmented({
     label: 'Format',
     options: [],
     onSelect: (value) => actions.setUi({ commandId: value }),
   });
+  // A warning must not be missed by going straight to the commands, so it is repeated here with its fix.
+  const alerts = h('ul', { class: 'code-alerts', 'aria-label': 'Warnings for this plan' });
   const code = h('code');
   const pre = h('pre', { class: 'code', tabindex: '0' }, code);
   const note = h('p', { class: 'code-note', hidden: true });
   const copy = h('button', { type: 'button', class: 'filled-button' }, icon('copy'), 'Copy');
   const checkbox = h('input', { type: 'checkbox', id: 'include-defaults' });
   checkbox.addEventListener('change', () => actions.setUi({ includeDefaults: checkbox.checked }));
+  const defaultsLabel = h('label', { class: 'checkbox', for: 'include-defaults' }, checkbox, 'Include defaults');
+  const assumedBox = h('input', { type: 'checkbox', id: 'cluster-assumed' });
+  assumedBox.addEventListener('change', () => {
+    clusterAssumed = assumedBox.checked;
+    if (model) draw(model);
+  });
+  const assumedLabel = h(
+    'label',
+    { class: 'checkbox', for: 'cluster-assumed', hidden: true },
+    assumedBox,
+    'Also write the values the tool assumed',
+  );
   const el = h(
     'dialog',
     { class: 'dialog commands-dialog', 'aria-labelledby': 'commands-title' },
@@ -37,14 +62,10 @@ export function createCommands(actions) {
       'div',
       { class: 'dialog-body' },
       tabs.el,
+      alerts,
       note,
       pre,
-      h(
-        'div',
-        { class: 'code-actions' },
-        h('label', { class: 'checkbox', for: 'include-defaults' }, checkbox, 'Include defaults and assumed values'),
-        copy,
-      ),
+      h('div', { class: 'code-actions' }, defaultsLabel, assumedLabel, copy),
     ),
   );
   el.addEventListener('click', (event) => {
@@ -53,6 +74,71 @@ export function createCommands(actions) {
   let text = '';
   copy.addEventListener('click', () => actions.copy(text, 'Copied'));
 
+  /** @param {Check} check */
+  const createAlert = (check) =>
+    h(
+      'li',
+      { class: 'code-alert' },
+      icon('warning'),
+      h('span', { class: 'code-alert-title' }),
+      h('button', {
+        type: 'button',
+        class: 'tonal-button code-alert-fix',
+        onclick: () => {
+          const latest = model?.now.checks.find((item) => item.id === check.id);
+          if (latest?.fix) actions.change(latest.fix.patch, { label: latest.fix.label });
+          // The button may be gone now. Keep the keyboard inside the dialog, on what the fix changed.
+          pre.focus();
+        },
+      }),
+    );
+
+  /** @param {Model} next */
+  function draw(next) {
+    const { inputs, settings, result, checks } = next.now;
+    const commands = buildCommands(inputs, settings, next.ui.includeDefaults, result, { clusterAssumed });
+    const active = commands.find((command) => command.id === next.ui.commandId) ?? commands[0];
+    if (!active) return;
+    tabs.setOptions(commands.map((command) => ({ value: command.id, label: command.label })));
+    tabs.set(active.id);
+
+    const serious = rankedWarnings(checks);
+    alerts.hidden = serious.length === 0;
+    reconcile(alerts, serious, (check) => check.id, createAlert, (item, check) => {
+      item.classList.toggle('is-error', check.level === 'error' || kindOf(check) === 'memory');
+      const svg = item.querySelector('svg');
+      if (svg instanceof SVGSVGElement) setIcon(svg, check.level === 'error' ? 'error' : 'warning');
+      const title = item.querySelector('.code-alert-title');
+      if (title) setText(title, warningLine(check));
+      const fix = item.querySelector('.code-alert-fix');
+      if (fix instanceof HTMLElement) {
+        fix.hidden = !check.fix;
+        setText(fix, check.fix?.label ?? '');
+      }
+    });
+
+    // Each tab has the one box that applies to it. Defaults are a matter for the job,
+    // assumed values a matter for the cluster.
+    const onCluster = active.id === CLUSTER_TAB;
+    defaultsLabel.hidden = onCluster;
+    assumedLabel.hidden = !onCluster;
+    checkbox.checked = next.ui.includeDefaults;
+    assumedBox.checked = clusterAssumed;
+    note.hidden = !active.note;
+    note.textContent = active.note ?? '';
+    // One block per line with a hanging indent, so a wrapped line reads as one line, not two.
+    // What is shown is what Copy takes: the warnings as comment lines, then the commands.
+    const shown = withWarnings(active.code, checks);
+    if (shown !== text) {
+      code.replaceChildren(
+        ...shown.split('\n').map((line) =>
+          h('span', { class: /^(# |<!-- )Warning from the calculator/.test(line) ? 'code-line is-warning' : 'code-line', text: line }),
+        ),
+      );
+    }
+    text = shown;
+  }
+
   return {
     el,
     open() {
@@ -60,22 +146,13 @@ export function createCommands(actions) {
       // The highlight is placed by measuring, which only works once the dialog is visible.
       requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
     },
-    update(model) {
-      const { inputs, settings } = model.now;
-      if (!settings.length) {
+    update(next) {
+      model = next;
+      if (!next.now.settings.length) {
         if (el.open) el.close();
         return;
       }
-      const commands = buildCommands(inputs, settings, model.ui.includeDefaults, model.now.result);
-      const active = commands.find((command) => command.id === model.ui.commandId) ?? commands[0];
-      if (!active) return;
-      tabs.setOptions(commands.map((command) => ({ value: command.id, label: command.label })));
-      tabs.set(active.id);
-      checkbox.checked = model.ui.includeDefaults;
-      note.hidden = !active.note;
-      note.textContent = active.note ?? '';
-      text = active.code;
-      setText(code, active.code);
+      draw(next);
     },
   };
 }

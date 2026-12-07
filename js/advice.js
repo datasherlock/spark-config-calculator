@@ -4,7 +4,7 @@
  * The calculator is a cluster setting. A job cannot change it, so this is advice for whoever builds the cluster.
  */
 import { calculate } from './engine.js';
-import { int, plural } from './format.js';
+import { int, plural, trim } from './format.js';
 
 /**
  * @typedef {import('./engine.js').Result} Result
@@ -69,7 +69,7 @@ export function calculatorAdvice(result) {
   if (pick === 'dominant') {
     if (inputs.sharedCluster) {
       reasons.push(
-        'Other jobs run on this cluster at the same time. When YARN counts memory only, it fills a node until the memory is gone, whatever cores the jobs asked for. Counting cores too is what lets each job keep the cores it asked for.',
+        'Other jobs run on this cluster at the same time. When YARN counts memory only, it fills a node until the memory is gone, whatever cores the jobs asked for. Counting cores stops YARN from booking more cores on a node than the node offers. It does not reserve CPUs for a job; that takes cgroups.',
       );
     }
     if (inputs.taskKind === 'cpu') {
@@ -85,7 +85,7 @@ export function calculatorAdvice(result) {
 
   let effect = '';
   if (loose > 0 && differs) {
-    effect = `With your settings, memory only lets YARN put up to ${plural(loose, 'executor')} on one node: ${int(loose * r.executorCores)} tasks on ${plural(r.usableCores, 'core')}. Memory and cores stops at ${int(strict)}, which is ${plural(strict * r.executorCores, 'task')}.`;
+    effect = `With your settings, memory only lets YARN put up to ${plural(loose, 'executor')} on one node: ${int(loose * r.executorCores)} tasks on ${trim(r.usableCores, 2)} ${r.usableCores === 1 ? 'core' : 'cores'}. Memory and cores stops at ${int(strict)}, which is ${plural(strict * r.executorCores, 'task')}.`;
   } else if (loose > 0) {
     effect = `With your settings both place the same ${plural(loose, 'executor')} per node, because memory runs out before cores do. The choice starts to matter when executors get smaller or other jobs arrive.`;
   }
@@ -103,10 +103,10 @@ export function calculatorAdvice(result) {
         ? 'Counting cores decides where executors go. It does not cap how much CPU an executor uses once it runs; that needs cgroups on the nodes.'
         : 'Counting cores also works here. Tasks then never outnumber the cores a node offers, unless the node is set to offer more cores than it has.',
     how: onGcp
-      ? `On Managed Service for Apache Spark, memory and cores is the default from image version 2.2. On an older image, add the cluster property capacity-scheduler:yarn.scheduler.capacity.resource-calculator=${CALCULATOR_CLASSES.dominant} when you create the cluster. A job cannot change it.`
-      : 'It is one setting for the whole cluster: yarn.scheduler.capacity.resource-calculator in capacity-scheduler.xml, read by the Capacity Scheduler. A job cannot change it, so this is a request for whoever runs the cluster.',
+      ? `On Managed Service for Apache Spark, memory and cores is the default from image version 2.2. On an older image, add the cluster property capacity-scheduler:yarn.scheduler.capacity.resource-calculator=${CALCULATOR_CLASSES.dominant} when you create the cluster. A job cannot change it. It also changes how YARN measures every queue’s share, so it is a request for whoever runs the cluster.`
+      : 'It is one setting for the whole cluster: yarn.scheduler.capacity.resource-calculator in capacity-scheduler.xml, read by the Capacity Scheduler. A job cannot change it. It also changes how YARN measures every queue’s share, so it is a request for whoever runs the cluster.',
     sources: onGcp
-      ? ['gcpCalculator', 'yarnResourceCalculator', 'sparkCoreRequests', 'yarnCgroups', 'calculatorChoice']
-      : ['yarnResourceCalculator', 'sparkCoreRequests', 'gcpCalculator', 'yarnCgroups', 'calculatorChoice'],
+      ? ['gcpCalculator', 'yarnResourceCalculator', 'yarnCalculatorScope', 'sparkCoreRequests', 'yarnCgroups', 'calculatorChoice']
+      : ['yarnResourceCalculator', 'yarnCalculatorScope', 'sparkCoreRequests', 'gcpCalculator', 'yarnCgroups', 'calculatorChoice'],
   };
 }

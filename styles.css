@@ -168,7 +168,7 @@ html[data-theme='dark'] {
 
 body {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
   height: 100dvh;
   margin: 0;
   overflow: hidden;
@@ -299,6 +299,54 @@ pre {
   align-items: center;
   gap: 4px;
   margin-left: auto;
+}
+/* Copy link, with a small arrow beside it for the other way to share. */
+.share-split {
+  display: inline-flex;
+  align-items: center;
+}
+.share-more {
+  width: 24px;
+  margin-left: -4px;
+  border-radius: 12px;
+  color: var(--primary);
+}
+.share-more .icon {
+  width: 18px;
+  height: 18px;
+}
+.share-panel {
+  width: max-content;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 6px;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  text-align: left;
+}
+.menu-item:hover {
+  background: var(--surface-2);
+}
+.menu-item .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--primary);
+}
+.menu-item-text {
+  display: grid;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.menu-item-note {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
 }
 
 /* ---------- buttons ---------- */
@@ -688,9 +736,17 @@ pre {
 
 .presets {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: auto repeat(5, minmax(0, 1fr));
+  align-items: center;
   gap: 4px;
   padding: 3px 0 5px;
+}
+.presets-label {
+  width: min-content;
+  padding-right: 4px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.2;
 }
 .preset {
   display: grid;
@@ -782,9 +838,10 @@ pre {
 }
 .headline {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 24px;
+  gap: 2px 24px;
   flex: none;
   padding: 0 4px;
 }
@@ -825,6 +882,55 @@ pre {
   min-height: 16px;
   font-size: 12px;
   color: var(--primary);
+}
+.stat-delta:empty {
+  display: none;
+}
+/* What the three numbers do not say: how the count adds up, warnings, and what was assumed. */
+.status-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  flex: 0 0 100%;
+  min-width: 0;
+  margin-left: -8px;
+}
+.status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  transition: background-color 0.15s var(--ease);
+}
+.status-item:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.status-item .icon {
+  width: 14px;
+  height: 14px;
+}
+.status-warnings .icon {
+  color: var(--ok);
+}
+.status-warnings.has-warning {
+  background: var(--warn-soft);
+  color: var(--text);
+  font-weight: 500;
+}
+.status-warnings.has-warning .icon {
+  color: var(--warn);
+}
+.status-assumed span {
+  text-decoration: underline dotted;
+  text-decoration-color: var(--faint);
+  text-underline-offset: 3px;
 }
 .meters {
   display: grid;
@@ -1096,6 +1202,34 @@ pre {
   color: var(--muted);
   font-size: 13px;
 }
+.examples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.examples-label {
+  padding-right: 2px;
+}
+.example-chip {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text);
+  font-size: 12.5px;
+  white-space: nowrap;
+  transition:
+    background-color 0.15s var(--ease),
+    box-shadow 0.15s var(--ease);
+}
+.example-chip:hover {
+  background: var(--primary-soft);
+  box-shadow: none;
+  color: var(--on-primary-soft);
+}
 /* The verdict is already written on a gauge, and a headline number needs no outline of its own. */
 .gauge[data-flag]::after,
 .stat:not([data-part='cluster'])[data-flag]::after {
@@ -1344,7 +1478,11 @@ pre {
   background: var(--surface);
   color: var(--primary);
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
-  animation: sway 3.2s ease-in-out infinite;
+  /* Sways twice after it appears to show the two sides trade space, then rests. */
+  animation: sway 3.2s ease-in-out 2;
+}
+.box-unified:hover .shared .icon {
+  animation: sway-again 3.2s ease-in-out infinite;
 }
 
 .tasks {
@@ -1386,19 +1524,17 @@ pre {
   transform: scaleY(var(--fill));
   transition: transform var(--resize);
 }
+/* Without a data size there is nothing to measure, so the chips stay still. */
 .tasks:not(.has-data) .task-fill {
   transform: scaleY(0.18);
-  animation: work 2.4s ease-in-out infinite alternate;
-}
-.task-chip:nth-child(2n) .task-fill {
-  animation-delay: -0.8s;
-}
-.task-chip:nth-child(3n) .task-fill {
-  animation-delay: -1.6s;
 }
 .tasks.is-over {
   color: var(--error);
   background: var(--error-soft);
+}
+/* With a skewed join only the largest task may be over its share: one chip turns red, not all. */
+.task-chip.is-over {
+  color: var(--error);
 }
 .task-note {
   font-size: 11.5px;
@@ -1517,6 +1653,7 @@ pre {
 .source-quote {
   color: var(--text);
   quotes: '“' '”';
+  overflow-wrap: anywhere;
 }
 .source-quote.is-code {
   font-family: var(--mono);
@@ -1767,6 +1904,10 @@ a.source-origin {
 .glossary-text {
   display: grid;
   gap: 12px;
+  min-width: 0;
+}
+.glossary-text > * {
+  min-width: 0;
 }
 .glossary-plain {
   font-size: 18px;
@@ -2106,7 +2247,53 @@ a.source-origin {
   font-size: 13px;
   line-height: 1.7;
   overflow-x: auto;
-  white-space: pre;
+  /* Long comment lines wrap. What is copied keeps its own line breaks. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.code-alerts {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+}
+.code-alert {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 12px;
+  background: var(--warn-soft);
+  font-size: 13.5px;
+}
+.code-alert.is-error {
+  background: var(--error-soft);
+}
+.code-alert > .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--warn);
+}
+.code-alert.is-error > .icon {
+  color: var(--error);
+}
+.code-alert-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+}
+.code-alert-fix {
+  flex: 0 1 auto;
+  height: auto;
+  min-height: 32px;
+  max-width: 55%;
+  padding: 5px 14px;
+  background: var(--surface);
+  color: var(--text);
+  line-height: 1.3;
+  white-space: normal;
+  text-align: left;
 }
 .code-actions {
   display: flex;
@@ -2332,6 +2519,15 @@ a.source-origin {
     transform: translateX(3px);
   }
 }
+@keyframes sway-again {
+  0%,
+  100% {
+    transform: translateX(-3px);
+  }
+  50% {
+    transform: translateX(3px);
+  }
+}
 @keyframes work {
   from {
     transform: scaleY(0.12);
@@ -2433,27 +2629,28 @@ a.source-origin {
 }
 
 @media (max-width: 1239px) and (min-width: 861px) {
-  body {
+  /* Three panels do not fit side by side here. Docked, the details go under the picture. */
+  [data-inputs='docked'] body {
     height: auto;
     min-height: 100dvh;
     overflow: auto;
   }
-  .work {
+  [data-inputs='docked'] .work {
     grid-template-columns: 316px minmax(0, 1fr);
     grid-template-rows: minmax(680px, calc(100dvh - 100px)) auto;
   }
-  .inputs {
+  [data-inputs='docked'] .inputs {
     grid-row: 1 / span 2;
     position: sticky;
     top: 12px;
     max-height: calc(100dvh - 24px);
     align-self: start;
   }
-  .inspector {
+  [data-inputs='docked'] .inspector {
     grid-column: 2;
   }
   .bar-tools .text-button span,
-  .bar-end .filled-button span {
+  .bar-end :is(.filled-button, .text-button) span {
     display: none;
   }
 }
@@ -2484,7 +2681,7 @@ a.source-origin {
     padding-left: 4px;
   }
   .bar-tools .text-button span,
-  .bar-end .filled-button span {
+  .bar-end :is(.filled-button, .text-button) span {
     display: none;
   }
   .work {
@@ -2519,7 +2716,7 @@ a.source-origin {
     color: var(--on-primary-soft);
   }
   body {
-    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
   }
   .foot {
     padding: 4px 12px;
@@ -2656,6 +2853,7 @@ a.source-origin {
 .glossary-advice p {
   margin: 0;
   color: var(--muted);
+  overflow-wrap: anywhere;
 }
 .g-over.g-box {
   stroke: var(--warn);
@@ -2693,3 +2891,691 @@ a.source-origin {
   font-size: 13px;
   line-height: 1.4;
 }
+
+/* ---------- the lead band: the question as a sentence, the answer beside it ---------- */
+
+.lead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto minmax(150px, 250px);
+  align-items: center;
+  gap: 8px 20px;
+  margin: 0 12px 12px;
+  padding: 12px 20px 12px 22px;
+  border-radius: 20px;
+  background: var(--surface);
+}
+.lead-label {
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+.lead-ask {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.sentence {
+  font-size: clamp(17px, 1.38vw, 20px);
+  line-height: 1.95;
+  text-wrap: pretty;
+}
+.blank {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-weight: 500;
+  line-height: 1.6;
+  white-space: nowrap;
+  transition:
+    background-color 0.15s var(--ease),
+    box-shadow 0.15s var(--ease);
+}
+.blank::after {
+  content: '';
+  width: 0;
+  height: 0;
+  margin-left: 2px;
+  border: 4px solid transparent;
+  border-top-color: var(--faint);
+  border-bottom-width: 0;
+}
+.blank:hover,
+.blank[aria-expanded='true'] {
+  background: var(--primary-soft);
+  box-shadow: none;
+  color: var(--on-primary-soft);
+}
+.blank.is-empty {
+  background: var(--primary-soft);
+  box-shadow: none;
+  color: var(--on-primary-soft);
+}
+.blank.is-empty::after {
+  display: none;
+}
+.lead-more {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.lead-all {
+  height: 24px;
+  margin-left: -8px;
+  padding: 0 8px;
+  font-size: 12.5px;
+}
+.lead-hint::before {
+  content: '· ';
+}
+.lead-arrow {
+  color: var(--faint);
+  font-size: 26px;
+}
+.lead-answer {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.lead .stats {
+  justify-self: start;
+  padding: 2px 8px 0;
+  margin-left: -8px;
+  border-radius: 12px;
+  text-align: left;
+  transition: background-color 0.15s var(--ease);
+}
+.lead .stats:hover {
+  background: var(--surface-2);
+}
+.lead .stat-value {
+  line-height: 1.05;
+}
+.lead .meters {
+  max-width: none;
+  padding-bottom: 0;
+}
+.lead-blocked {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--error-soft);
+  max-width: 380px;
+  text-align: left;
+}
+.lead-blocked .icon {
+  color: var(--error);
+}
+.lead-blocked strong {
+  font-weight: 500;
+}
+.blank-panel {
+  width: min(340px, calc(100vw - 24px));
+  padding: 12px 16px 14px;
+}
+.blank-panel .rows {
+  margin-top: 6px;
+}
+.blank-panel .examples {
+  padding: 8px 0 2px;
+}
+.blank-panel .info-button {
+  opacity: 1;
+}
+
+/* ---------- the full list of inputs: a drawer, or docked ---------- */
+
+.form-wrap {
+  display: block;
+}
+.drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 8px 2px 16px;
+}
+.drawer-head h2 {
+  margin-right: auto;
+  font-size: 16px;
+  font-weight: 500;
+}
+.scrim {
+  display: none;
+}
+@keyframes scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ---------- how the answer was worked out ---------- */
+
+.chain-title {
+  font-size: 14px;
+  font-weight: 500;
+}
+.chain {
+  display: grid;
+  gap: 2px;
+  margin: 8px -8px 0;
+}
+.chain-step {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 12px;
+  text-align: left;
+  transition: background-color 0.15s var(--ease);
+}
+.chain-step:hover {
+  background: var(--surface-2);
+}
+.chain-step.is-current {
+  background: var(--primary-soft);
+  color: var(--on-primary-soft);
+}
+.chain-number {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--surface-3);
+  font-size: 12px;
+}
+.chain-step.is-current .chain-number {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.chain-text {
+  display: grid;
+  gap: 1px;
+}
+.chain-result {
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+.chain-detail {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.chain-step.is-current .chain-detail {
+  color: inherit;
+  opacity: 0.85;
+}
+.chain-back {
+  height: 28px;
+  margin: -6px 0 8px -10px;
+  padding: 0 10px 0 6px;
+  font-size: 12.5px;
+}
+.chain-back .icon {
+  transform: rotate(90deg);
+}
+.chain-more {
+  height: 28px;
+  margin: 10px 0 0 -10px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+.explain-sources,
+.inspector-view {
+  min-width: 0;
+}
+
+/* The empty workload card is one line: the question, three jobs to try, and the way to add a size. */
+.tier-fit > .tier-head {
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.tier-fit .fit-prompt {
+  flex: 1;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+/* A cell wide enough for two short lines wraps its name instead of cutting it. */
+@container (min-width: 85px) and (max-width: 150px) {
+  .cell-name {
+    white-space: normal;
+    line-height: 1.25;
+  }
+}
+/* A note is not worth a badge on every executor of a node. The tier's title carries it once. */
+.block[data-flag='info']::after {
+  display: none;
+}
+/* The line beside a label drops under it when the row is narrow, so the label is never squeezed. */
+.row.is-wide .row-head {
+  flex-wrap: wrap;
+}
+.row.is-wide .row-label {
+  white-space: nowrap;
+}
+
+.tier-fit .fit-prompt {
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.tier-fit .examples {
+  flex: 1 1 280px;
+}
+
+
+/* A gauge never grows past its column: long words wrap, nothing is cut. */
+.gauge {
+  grid-template-columns: minmax(0, 1fr);
+}
+.gauge-head {
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+/* The step about the count lights the switch between the two kinds of node. */
+.segmented.is-selected {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+/* Lists of sources and wide choices stay inside their panel, however narrow it is. */
+.sources,
+.source {
+  grid-template-columns: minmax(0, 1fr);
+}
+.source-origin,
+.source-origin > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.row.is-wide .segment {
+  min-width: 0;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+.lead .meters {
+  grid-template-columns: minmax(0, 1fr);
+}
+@container (max-width: 240px) {
+  .meter-detail {
+    display: none;
+  }
+}
+
+.chain-why {
+  margin-top: 12px;
+}
+.row.is-wide .row-head {
+  align-content: center;
+  row-gap: 0;
+}
+.row.is-wide {
+  container-type: inline-size;
+}
+/* In a narrow panel the advice beside "YARN counts" goes under the label, flush left. */
+@container (max-width: 300px) {
+  .row-note {
+    flex-basis: 100%;
+    margin: -5px 0 4px;
+  }
+}
+
+/* The job's inputs on the workload card: small chips, each opens its control. */
+.job-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-right: auto;
+}
+.job-chip {
+  font-size: 12.5px;
+  line-height: 1.75;
+  padding: 0 8px;
+  border-radius: 8px;
+}
+.example-chip[aria-pressed='true'] {
+  background: var(--primary-soft);
+  box-shadow: none;
+  color: var(--on-primary-soft);
+}
+/* A soft tint on what a change just moved. It fades by itself, and lies over any background. */
+@keyframes flash-tint {
+  0%,
+  35% {
+    box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--primary) 20%, transparent);
+  }
+  100% {
+    box-shadow: inset 0 0 0 100vmax transparent;
+  }
+}
+.is-flash {
+  animation: flash-tint 2.2s ease-out;
+}
+.row.is-flash {
+  border-radius: 8px;
+}
+.is-flash-still {
+  box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--primary) 14%, transparent);
+}
+
+/* Commands: a wrapped line hangs under its first line, so it never reads as a new command. */
+.code-line {
+  display: block;
+  min-height: 1.7em;
+  padding-left: 4ch;
+  text-indent: -4ch;
+}
+.commands-dialog .dialog-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+.commands-dialog .segmented {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.row.is-long .auto-tag {
+  display: none;
+}
+
+/* A warning beside the answer is named in words. Memory is the alarm colour, the rest caution. */
+.status-warnings {
+  min-width: 0;
+  max-width: 100%;
+}
+.status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status-warnings.has-warning .status-text {
+  max-width: 46ch;
+}
+.status-more {
+  flex: none;
+  font-weight: 400;
+  opacity: 0.85;
+}
+.status-warnings.is-memory {
+  background: var(--error-soft);
+}
+.status-warnings.is-memory .icon {
+  color: var(--error);
+}
+.check.is-memory :is(.check-icon, .check-level) {
+  color: var(--error);
+}
+.code-line.is-warning {
+  color: var(--warn);
+  font-weight: 500;
+}
+
+/* A named warning is read in full: the pill takes a second line instead of cutting the sentence. */
+.status-warnings.has-warning {
+  height: auto;
+  min-height: 22px;
+  padding: 2px 8px;
+  border-radius: 11px;
+  align-items: flex-start;
+  text-align: left;
+  white-space: normal;
+  line-height: 1.35;
+}
+.status-warnings.has-warning .status-text {
+  max-width: none;
+  overflow: visible;
+}
+.status-warnings.has-warning .icon {
+  margin-top: 1px;
+}
+.status-warnings.has-warning .status-more {
+  white-space: nowrap;
+}
+.core-chips {
+  flex-wrap: nowrap;
+}
+
+/* Desktop: the inputs are a drawer unless docked. */
+@media (min-width: 861px) {
+  /* A named warning never widens the answer or adds a line: it is cut with an ellipsis, in full on hover and in Checks. */
+  .lead-answer {
+    max-width: 400px;
+  }
+  .lead .status-line {
+    flex-wrap: nowrap;
+  }
+  .lead .status-item {
+    flex: none;
+  }
+  .lead .status-warnings {
+    flex: 0 1 auto;
+  }
+  /* A named warning gets a row of its own, so its words are read, not cut after three. */
+  .lead .status-line:has(.has-warning) {
+    flex-wrap: wrap;
+  }
+  .lead .status-line:has(.has-warning) .status-warnings {
+    flex: 0 1 auto;
+    max-width: 100%;
+  }
+  .lead-answer:has(.has-warning) {
+    max-width: 460px;
+  }
+  :root:not([data-inputs='docked']) .work {
+    grid-template-columns: minmax(0, 1fr) 372px;
+    grid-template-rows: none;
+  }
+  [data-inputs='closed'] .work > .inputs {
+    display: none;
+  }
+  [data-inputs='open'] .work > .inputs {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 31;
+    width: 352px;
+    border-radius: 0 20px 20px 0;
+    box-shadow: var(--shadow);
+    transition: transform 0.25s var(--ease);
+  }
+  @starting-style {
+    [data-inputs='open'] .work > .inputs {
+      transform: translateX(-100%);
+    }
+  }
+  [data-inputs='open'] .scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    background: rgb(0 0 0 / 0.32);
+    animation: scrim-in 0.25s var(--ease) both;
+  }
+  [data-inputs='docked'] .lead-ask,
+  [data-inputs='docked'] .lead-arrow {
+    display: none;
+  }
+  [data-inputs='docked'] .lead {
+    grid-template-columns: minmax(0, 1fr) minmax(170px, 300px);
+  }
+  [data-inputs='docked'] .status-line {
+    flex: none;
+  }
+}
+
+/* Under 1500 px the sentence needs the width. How the count adds up is step 5 of the worked answer. */
+@media (max-width: 1499px) and (min-width: 861px) {
+  .lead .status-spread {
+    display: none;
+  }
+}
+
+/* Laptops: the sentence keeps two lines by taking width from the meters. */
+@media (max-width: 1366px) and (min-width: 1240px) {
+  /* Laptops: the sentence keeps two lines by taking width from the meters, and the band gets shorter. */
+  .lead {
+    grid-template-columns: minmax(0, 1fr) auto auto 150px;
+    gap: 8px 18px;
+  }
+  .sentence {
+    font-size: 17px;
+  }
+}
+
+/* Short windows: the band and the picture get tighter. */
+@media (max-height: 800px) and (min-width: 861px) {
+  .lead {
+    margin-bottom: 8px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+  .lead-label {
+    display: none;
+  }
+  .sentence {
+    line-height: 1.8;
+  }
+  .lead .stat-number {
+    font-size: 2.1rem;
+  }
+  .stage {
+    gap: 8px;
+    padding: 10px 14px 12px;
+  }
+  .tier-executor {
+    min-height: 176px;
+  }
+  /* A short picture has no room for badges on its boxes. The tier's title carries the flag. */
+  .executor-box [data-flag]::after {
+    display: none;
+  }
+  /* Docked on a short window the picture keeps a readable height and scrolls, rather than being crushed. */
+  [data-inputs='docked'] .stage {
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  [data-inputs='docked'] .tiers {
+    flex: none;
+  }
+  [data-inputs='docked'] .tier-executor {
+    flex: none;
+    height: 250px;
+  }
+  [data-inputs='docked'] .core-chips {
+    gap: 2px;
+  }
+  /* Docked on a short window the picture keeps its height: gauge captions are one click away. */
+  [data-inputs='docked'] .gauge-caption,
+  [data-inputs='docked'] .gauge.is-idle {
+    display: none;
+  }
+  [data-inputs='docked'] .gauges {
+    display: flex;
+  }
+  [data-inputs='docked'] .gauge {
+    flex: 1;
+  }
+  .cell[data-flag='info']::after,
+  .tasks[data-flag='info']::after {
+    display: none;
+  }
+}
+
+/* Narrow windows: no meters, and docked inputs put the details under the picture. */
+@media (max-width: 1239px) and (min-width: 861px) {
+  :root:not([data-inputs='docked']) .work {
+    grid-template-columns: minmax(0, 1fr) 332px;
+  }
+  .lead {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .lead-arrow,
+  .lead .meters {
+    display: none;
+  }
+  .sentence {
+    font-size: 17px;
+  }
+  .lead-answer {
+    max-width: 400px;
+  }
+}
+
+/* Phones: the answer and the sentence sit above the three tabs. */
+@media (max-width: 860px) {
+  .code-alert {
+    flex-wrap: wrap;
+  }
+  .code-alert-fix {
+    max-width: 100%;
+  }
+  .lead {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+    margin: 0 8px 8px;
+    padding: 10px 14px;
+  }
+  .lead-label,
+  .lead-arrow,
+  .lead-more,
+  .lead .meters {
+    display: none;
+  }
+  .lead-answer {
+    order: -1;
+  }
+  .sentence {
+    font-size: 15.5px;
+    line-height: 1.9;
+  }
+  .lead .stat-number {
+    font-size: 1.9rem;
+  }
+  .drawer-head {
+    display: none;
+  }
+  .tier-fit .fit-prompt {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .sentence {
+    font-size: 14.5px;
+  }
+  .blank {
+    padding: 0 7px;
+  }
+  .blank::after {
+    margin-left: 0;
+    border-width: 3.5px;
+    border-bottom-width: 0;
+  }
+  .tier-fit .examples {
+    flex: none;
+  }
+  .bar .icon-button {
+    width: 32px;
+    height: 32px;
+  }
+  .bar .text-button {
+    padding: 0 6px;
+  }
+  .bar .filled-button {
+    padding: 0 10px;
+  }
+  .bar .share-more {
+    width: 20px;
+  }
+  .bar-group + .bar-group {
+    padding-left: 2px;
+    border-left: 0;
+  }
+}
+

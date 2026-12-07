@@ -3,7 +3,7 @@
  * Turns a calculation into things a person reads: the settings to apply, each with its reason
  * and sources, and the checks that flag risks. Pure.
  */
-import { GCP, SPARK, AUTO_CORES_CAP, calculate } from './engine.js';
+import { GCP, SPARK, AUTO_CORES_CAP, calculate, overheadFor } from './engine.js';
 import { calculatorAdvice } from './advice.js';
 import { int, jvmMemory, mbExact, percent, plural, size, trim } from './format.js';
 
@@ -23,14 +23,70 @@ import { int, jvmMemory, mbExact, percent, plural, size, trim } from './format.j
  * @property {string} [flag]    spark-submit flag to use instead of --conf
  *
  * @typedef {'error' | 'warn' | 'info'} Level
+ * @typedef {'memory' | 'speed' | 'setup'} CheckKind
+ *   memory: the job can run out of memory or be ended for memory; speed: it runs, slower or wastefully;
+ *   setup: the cluster refuses the plan, or a fact about the cluster the tool cannot see
  * @typedef {Object} Check
  * @property {string} id
  * @property {Level} level
+ * @property {CheckKind} kind
  * @property {string} title
  * @property {string} text
  * @property {SourceId[]} sources
  * @property {{ label: string, patch: Partial<Inputs> }} [fix]
+ *
+ * @typedef {Omit<Check, 'kind'>} RawCheck
  */
+
+/** Checks about running out of memory, or being ended for memory. */
+const MEMORY_CHECKS = new Set([
+  'task-memory',
+  'shuffle-memory',
+  'cache-squeezes-tasks',
+  'memory-fraction-raised',
+  'overhead-low',
+  'python-overhead',
+  'node-memory-overcommitted',
+]);
+/** Checks about what the cluster accepts, or about cluster facts the tool was not told. Blockers are setup too. */
+const SETUP_CHECKS = new Set([
+  'too-many-executors',
+  'k8s-all-cores',
+  'yarn-limits-assumed',
+  'shared-fixed-count',
+  'shared-queue-limits',
+  'calculator-advice',
+  'ram-share',
+  'cores-oversubscribed',
+]);
+
+/** The one sentence for a task that outgrows its share of the heap. */
+const SPILL_OR_FAIL = 'It spills to disk, and it can fail with an out-of-memory error if the operation cannot spill.';
+
+/**
+ * @param {RawCheck} check
+ * @returns {CheckKind}
+ */
+function kindOf(check) {
+  if (check.level === 'error' || SETUP_CHECKS.has(check.id)) return 'setup';
+  return MEMORY_CHECKS.has(check.id) ? 'memory' : 'speed';
+}
+
+/**
+ * A count of cores that may be a fraction, as allocatable CPU on Kubernetes is: "15.89 cores".
+ * @param {number} n
+ */
+export function coreCount(n) {
+  return `${trim(n, 2)} ${n === 1 ? 'core' : 'cores'}`;
+}
+
+/**
+ * A size small enough that the first decimal matters: "16.4 MB".
+ * @param {number} mb
+ */
+function fineSize(mb) {
+  return mb < 100 ? `${trim(mb, 1)} MB` : size(mb);
+}
 
 /**
  * @param {Result} result
@@ -47,16 +103,24 @@ export function buildSettings(result) {
 
   // Cores per executor
   const idle = layout.idleCoresPerNode;
-  const idleText = idle > 0 ? `leaves ${plural(idle, 'core')} idle` : 'leaves no core idle';
+  const idleText = idle > 0 ? `leaves ${coreCount(idle)} idle` : 'leaves no core idle';
+  const before = r.autoCoresBeforeHeapRule;
   settings.push({
     key: 'spark.executor.cores',
     value: String(r.executorCores),
     label: 'Cores per executor',
     why:
       inputs.executorCores == null
-        ? `A node offers ${plural(r.usableCores, 'core')}. ${plural(r.executorCores, 'core')} per executor gives ${plural(layout.perNodeByCores, 'executor')} per node and ${idleText}. The Spark docs prescribe no number, so the tool takes the size from 2 to ${AUTO_CORES_CAP} that wastes the fewest cores.`
-        : `You chose this. A node offers ${plural(r.usableCores, 'core')}, so cores allow ${plural(layout.perNodeByCores, 'executor')} per node, which ${idleText}.`,
-    sources: ['executorCoresDefault', 'executorCoresNoRule'],
+        ? `A node offers ${coreCount(r.usableCores)}. ${plural(r.executorCores, 'core')} per executor gives ${plural(layout.perNodeByCores, 'executor')} per node and ${idleText}. The Spark docs prescribe no number, so the tool takes the size from 2 to ${AUTO_CORES_CAP} that wastes the fewest cores.${
+            before != null
+              ? ` ${int(r.executorCores)}, not ${int(before)}, to keep the heap under 32 GB: below that the JVM stores each object reference in 4 bytes instead of 8, and no more cores sit idle.`
+              : ''
+          }`
+        : `You chose this. A node offers ${coreCount(r.usableCores)}, so cores allow ${plural(layout.perNodeByCores, 'executor')} per node, which ${idleText}.`,
+    sources:
+      before != null && inputs.executorCores == null
+        ? ['executorCoresDefault', 'executorCoresNoRule', 'compressedPointers']
+        : ['executorCoresDefault', 'executorCoresNoRule'],
     isDefault: r.executorCores === 1,
   });
 
@@ -69,33 +133,59 @@ export function buildSettings(result) {
   const stepNote = onYarn && r.stepMb > 1 ? `, rounded down to a multiple of ${int(r.stepMb)}` : '';
   const rounding =
     executor.containerMb > executor.requestMb
-      ? ` YARN rounds the request of ${mbExact(executor.requestMb)} up to ${mbExact(executor.containerMb)}.`
+      ? ` YARN rounds the request of ${mbExact(executor.requestMb)} up to ${mbExact(executor.containerMb)}${
+          executor.containerMb % r.stepMb !== 0 ? ', its largest container' : ''
+        }.`
       : '';
+  const seatName = driver?.kind === 'am' ? 'Application Master' : 'driver';
+  const budgetText =
+    layout.sizedForDriver && driver
+      ? `The ${seatName} takes ${mbExact(driver.containerMb)} on one node. Each of the ${plural(layout.placed, 'executor')} gives up a little so the ${seatName}’s node holds as many as the others: (${int(r.usableMemMb)} − ${int(driver.containerMb)}) ÷ ${int(layout.perNode)}${stepNote ? `${stepNote},` : ''} is ${mbExact(executor.budgetMb)} per ${containerWord}.${
+          layout.driverCoreCounted ? '' : ' YARN counts memory only here, so the Application Master’s core takes no seat.'
+        }`
+      : executor.cappedByMaxAlloc
+        ? `Shared by ${plural(layout.perNode, 'executor')}, each ${containerWord} could use ${mbExact(Math.floor(r.usableMemMb / layout.perNode))}, but YARN allows no container above ${mbExact(r.maxAllocMb)}.`
+        : `Shared by ${plural(layout.perNode, 'executor')}, each ${containerWord} may use ${mbExact(executor.budgetMb)}${stepNote}.`;
   settings.push({
     key: 'spark.executor.memory',
     value: jvmMemory(executor.heapMb),
     label: 'Memory per executor',
     why:
       inputs.executorMemMb == null
-        ? `A node offers ${mbExact(r.usableMemMb)}. Shared by ${plural(layout.perNode, 'executor')}, each ${containerWord} may use ${mbExact(executor.budgetMb)}${stepNote}. The ${containerWord} holds the heap + ${extras}. ${mbExact(executor.heapMb)} is the largest heap that fits.${rounding}`
+        ? `A node offers ${mbExact(r.usableMemMb)}. ${budgetText} The ${containerWord} holds the heap + ${extras}. ${mbExact(executor.heapMb)} is the largest heap that fits.${rounding}`
         : `You chose this. With ${extras} the request is ${mbExact(executor.requestMb)}.${rounding} A node offers ${mbExact(r.usableMemMb)}, so memory allows ${plural(layout.perNodeByMem, 'executor')} per node.`,
-    sources: onYarn ? ['containerSum', 'yarnMinAllocation', 'yarnRoundUp'] : ['containerSum'],
+    sources: onYarn
+      ? [
+          'containerSum',
+          'yarnMinAllocation',
+          'yarnRoundUp',
+          'yarnStepIsMinimum',
+          ...(layout.sizedForDriver && !layout.driverCoreCounted ? /** @type {const} */ (['yarnMemoryOnlyFit']) : []),
+        ]
+      : ['containerSum'],
     isDefault: executor.heapMb === 1024,
   });
 
   // Overhead
   const factorShare = Math.trunc(r.overheadFactor * executor.heapMb);
+  // Spark applies 0.40 to Python on Kubernetes only through the cluster-mode driver. Written out, it holds in client mode too.
+  const pythonOnK8s = !onYarn && inputs.language === 'python';
+  const writeK8sPythonFactor = pythonOnK8s && r.overheadFactor === r.defaultOverheadFactor;
   settings.push({
     key: 'spark.executor.memoryOverheadFactor',
     value: trim(r.overheadFactor, 2),
     label: 'Non-heap memory per executor',
     why: `${trim(r.overheadFactor * 100, 0)}% of the heap is ${mbExact(factorShare)}; the minimum is ${mbExact(r.minOverheadMb)}. Spark takes the larger: ${mbExact(executor.overheadMb)}. ${
       inputs.overheadFactor == null
-        ? `${trim(r.overheadFactor, 2)} is Spark's default for ${inputs.language === 'python' && !onYarn ? 'Python on Kubernetes' : 'this setup'}.`
+        ? pythonOnK8s
+          ? 'Spark applies 0.40 to Python only when the job is submitted in cluster mode. The tool writes it out so it holds in client mode too.'
+          : `${trim(r.overheadFactor, 2)} is Spark's default for this setup.`
         : 'You chose this factor.'
     }`,
-    sources: ['overheadPurpose', 'overheadFactor', 'overheadFormula'],
-    isDefault: r.overheadFactor === r.defaultOverheadFactor,
+    sources: writeK8sPythonFactor
+      ? ['overheadPurpose', 'overheadFactor', 'overheadFormula', 'k8sOverheadDriverStep', 'k8sOverheadExecutorStep']
+      : ['overheadPurpose', 'overheadFactor', 'overheadFormula'],
+    isDefault: r.overheadFactor === r.defaultOverheadFactor && !writeK8sPythonFactor,
   });
   if (r.minOverheadMb !== SPARK.minOverheadMb) {
     settings.push({
@@ -144,7 +234,7 @@ export function buildSettings(result) {
     : '';
   const countWhy =
     inputs.executorCount == null
-      ? `${plural(layout.perNode, 'executor')} fit on a node and there are ${plural(r.workers, 'node')}.${driverNote} That makes ${int(layout.maxExecutors)}.`
+      ? `${plural(layout.perNode, 'executor')} ${layout.perNode === 1 ? 'fits' : 'fit'} on a node and there ${r.workers === 1 ? 'is' : 'are'} ${plural(r.workers, 'node')}.${driverNote} That makes ${int(layout.maxExecutors)}.`
       : `You chose this. The cluster can hold ${int(layout.maxExecutors)}.`;
   if (inputs.dynamicAllocation) {
     settings.push(
@@ -160,8 +250,12 @@ export function buildSettings(result) {
         key: 'spark.dynamicAllocation.maxExecutors',
         value: String(layout.executors),
         label: 'Most executors Spark may request',
-        why: `${countWhy} Without a ceiling Spark may ask for more than the cluster holds.`,
-        sources: ['dynamicAllocationMax'],
+        why: `${countWhy} Without a ceiling Spark may ask for more than the cluster holds.${
+          onGcp
+            ? ' If the cluster autoscales, enter its largest size as Worker nodes: Google’s guide sizes the partition counts for the largest cluster.'
+            : ''
+        }`,
+        sources: onGcp ? ['dynamicAllocationMax', 'gcpAutoscaleLargest'] : ['dynamicAllocationMax'],
         isDefault: false,
       },
       {
@@ -170,11 +264,13 @@ export function buildSettings(result) {
         label: 'Executors kept when idle',
         why:
           inputs.minExecutors === 0
-            ? 'Spark’s default. The job starts with no executors, asks for more while tasks wait, and gives each one back after 60 seconds without work.'
+            ? onGcp
+              ? 'Spark’s default. The platform starts a job with 2 executors on an autoscaling cluster and Spark adds more while tasks wait. It gives each one back after 60 seconds without work.'
+              : 'Spark’s default. The job starts with no executors, asks for more while tasks wait, and gives each one back after 60 seconds without work.'
             : `You chose this. Spark starts the job with this many and never goes below it.${
                 inputs.minExecutors > layout.executors ? ` It is held to the most Spark may request, ${int(layout.executors)}.` : ''
               }`,
-        sources: ['dynamicAllocationMin'],
+        sources: onGcp && inputs.minExecutors === 0 ? ['dynamicAllocationMin', 'asSparkStartsAtTwo'] : ['dynamicAllocationMin'],
         isDefault: inputs.minExecutors === 0,
       },
       {
@@ -245,8 +341,8 @@ export function buildSettings(result) {
     why:
       driver?.kind === 'driver'
         ? `You chose this. With ${mbExact(driver.overheadMb)} non-heap the driver ${containerWord} is ${mbExact(driver.containerMb)}.`
-        : 'You chose this. In client mode it must be passed on the command line or in spark-defaults.conf, because the driver has already started by the time your code runs.',
-    sources: ['driverContainer', 'driverMemoryClient'],
+        : `${inputs.driverMemMb === SPARK.driverMemMb ? 'Spark’s default' : 'You chose this'}. In client mode it must be passed on the command line or in spark-defaults.conf, because the driver has already started by the time your code runs. Spark lets one action return up to 1 GB of results to the driver; the tool does not size the driver.`,
+    sources: ['driverContainer', 'driverMemoryClient', 'driverMaxResultSize'],
     isDefault: inputs.driverMemMb === SPARK.driverMemMb,
     flag: '--driver-memory',
   });
@@ -335,6 +431,12 @@ export function buildSettings(result) {
   return settings;
 }
 
+/** yarn-default.xml: the largest container a stock Hadoop cluster hands out. */
+const HADOOP_MAX_ALLOC_MB = 8192;
+const HADOOP_MAX_ALLOC_VCORES = 4;
+/** configuration.html, spark.executor.memoryOverhead: "typically 6-10%". The low end. */
+const OVERHEAD_TYPICAL_LOW = 0.06;
+
 /**
  * Largest power of two, at least 16 MB, that does not exceed the given size.
  * @param {number} mb
@@ -350,8 +452,34 @@ function roundPartitionDown(mb) {
  * @returns {Check[]}
  */
 export function buildChecks(result) {
-  const { inputs, resolved: r, executor, layout, usage, workload } = result;
-  /** @type {Check[]} */
+  const raw = listChecks(result);
+  // A note never offers a fix that brings a warning back.
+  const serious = (/** @type {RawCheck[]} */ list) =>
+    new Set(list.filter((check) => check.level !== 'info').map((check) => check.id));
+  const now = serious(raw);
+  for (const check of raw) {
+    if (check.level !== 'info' || !check.fix) continue;
+    const after = serious(listChecks(calculate({ ...result.inputs, ...check.fix.patch })));
+    if ([...after].some((id) => !now.has(id))) delete check.fix;
+  }
+  // Problems first, then warnings with memory risks ahead of the rest, then notes. The order within each is kept.
+  const rank = (/** @type {Check} */ check) =>
+    check.level === 'error' ? 0 : check.level === 'info' ? 3 : check.kind === 'memory' ? 1 : 2;
+  return raw
+    .map((check) => ({ ...check, kind: kindOf(check) }))
+    .map((check, index) => ({ check, index }))
+    .sort((a, b) => rank(a.check) - rank(b.check) || a.index - b.index)
+    .map(({ check }) => check);
+}
+
+/**
+ * Every check, each with the fix it would offer on its own.
+ * @param {Result} result
+ * @returns {RawCheck[]}
+ */
+function listChecks(result) {
+  const { inputs, resolved: r, executor, layout, usage, driver, parallelism, workload } = result;
+  /** @type {RawCheck[]} */
   const checks = [];
   const onYarn = r.onYarn;
   const onGcp = r.manager === 'gcp';
@@ -364,7 +492,7 @@ export function buildChecks(result) {
           id: blocker.id,
           level: 'error',
           title: 'One executor needs more cores than a node offers',
-          text: `You asked for ${plural(r.executorCores, 'core')} per executor, and a node offers ${int(r.usableCores)}.${
+          text: `You asked for ${plural(r.executorCores, 'core')} per executor, and a node offers ${trim(r.usableCores, 2)}.${
             onYarn
               ? ' YARN rejects a request that is larger than its largest node. It does so even when it counts memory only.'
               : ''
@@ -398,7 +526,11 @@ export function buildChecks(result) {
           id: blocker.id,
           level: 'error',
           title: 'The executor is larger than YARN allows',
-          text: `YARN rejects any container above ${mbExact(r.maxAllocMb)}.`,
+          text: `YARN rejects any request above ${mbExact(r.maxAllocMb)}.${
+            inputs.executorMemMb != null
+              ? ` With non-heap memory this executor asks for ${mbExact(inputs.executorMemMb + overheadFor(inputs.executorMemMb, r.overheadFactor, r.minOverheadMb) + r.offHeapMb + r.pysparkMemMb)}.`
+              : ''
+          }`,
           sources: ['yarnMaxAllocation'],
           fix: { label: 'Let the tool pick the memory', patch: { executorMemMb: null } },
         });
@@ -439,7 +571,7 @@ export function buildChecks(result) {
         break;
     }
   }
-  if (!executor || !layout || !usage) return checks;
+  if (!executor || !layout || !usage || !parallelism) return checks;
 
   if (inputs.executorCount != null && inputs.executorCount > layout.schedulerMax) {
     checks.push({
@@ -474,8 +606,8 @@ export function buildChecks(result) {
       id: 'tasks-over-cores',
       level: waits ? 'info' : 'warn',
       title: certain
-        ? `${int(layout.busiestNodeTasks)} tasks will share ${plural(r.usableCores, 'core')} on a node`
-        : `YARN may put ${int(layout.busiestNodeTasks)} tasks on a node with ${plural(r.usableCores, 'core')}`,
+        ? `${int(layout.busiestNodeTasks)} tasks will share ${coreCount(r.usableCores)} on a node`
+        : `YARN may put ${int(layout.busiestNodeTasks)} tasks on a node with ${coreCount(r.usableCores)}`,
       text: `${
         certain
           ? `With one task per core this cluster holds ${plural(layout.maxExecutors, 'executor')}, and you asked for ${int(layout.executors)}. YARN counts memory only here, so it places ${int(layout.placed)}.`
@@ -496,10 +628,67 @@ export function buildChecks(result) {
       id: 'calculator-advice',
       level: 'info',
       title: 'A cluster that counts cores too would suit this workload',
-      text: `${advice.why} ${advice.effect} ${advice.how}`,
+      text: `${advice.effect} ${advice.why} ${advice.how}`.trim(),
       sources: advice.sources,
-      fix: { label: 'Plan for a cluster that counts cores', patch: { calculator: 'dominant' } },
     });
+  }
+
+  // Kubernetes: the plan uses every core of a node, and pods never get them all.
+  if (r.manager === 'k8s' && inputs.usableCores == null && layout.perNode * r.executorCores === r.nodeCores) {
+    checks.push({
+      id: 'k8s-all-cores',
+      level: 'warn',
+      title: 'Kubernetes does not give pods every core of a node',
+      text: `The plan requests ${int(layout.perNode * r.executorCores)} of ${int(r.nodeCores)} CPUs on each node. Pods get the node’s allocatable CPU, which is lower, so the last executor on each node would stay Pending. Run kubectl describe node, and enter the allocatable CPU under Cluster, More.`,
+      sources: ['k8sAllocatable', 'k8sRequestCores'],
+    });
+  }
+
+  // Plain YARN: the plan may need more than Hadoop's stock limits, and the tool has not been told the real ones.
+  if (r.manager === 'yarn') {
+    const needMb = Math.max(executor.containerMb, driver ? driver.containerMb : 0);
+    const needCores = Math.max(r.executorCores, driver ? driver.cores : 0);
+    const memUnknown = inputs.maxAllocMb == null;
+    const coresUnknown = inputs.maxAllocVcores == null;
+    if ((memUnknown && needMb > HADOOP_MAX_ALLOC_MB) || (coresUnknown && needCores > HADOOP_MAX_ALLOC_VCORES)) {
+      const text =
+        memUnknown && coresUnknown
+          ? `This plan needs yarn.scheduler.maximum-allocation-mb of at least ${int(needMb)} and maximum-allocation-vcores of at least ${int(needCores)}. Hadoop’s own defaults are ${int(HADOOP_MAX_ALLOC_MB)} and ${int(HADOOP_MAX_ALLOC_VCORES)}. Confirm them under Cluster, More.`
+          : memUnknown
+            ? `This plan needs yarn.scheduler.maximum-allocation-mb of at least ${int(needMb)}. Hadoop’s own default is ${int(HADOOP_MAX_ALLOC_MB)}. Confirm it under Cluster, More.`
+            : `This plan needs yarn.scheduler.maximum-allocation-vcores of at least ${int(needCores)}. Hadoop’s own default is ${int(HADOOP_MAX_ALLOC_VCORES)}. Confirm it under Cluster, More.`;
+      checks.push({
+        id: 'yarn-limits-assumed',
+        level: 'info',
+        title: 'A stock Hadoop cluster would refuse this plan',
+        text: `${text} YARN rejects a request above either limit.`,
+        sources: ['yarnMaxAllocation', 'yarnMaxVcores'],
+      });
+    }
+  }
+
+  // Other jobs share the cluster: the queue decides how much of this plan the job gets.
+  if (onYarn && inputs.sharedCluster) {
+    const unknown =
+      'Other jobs run on this cluster at the same time, and the tool sized this job as if it had every node. What the job really gets is decided by its queue: the queue’s capacity and maximum capacity, and the limit for one user. The tool does not know them.';
+    checks.push(
+      inputs.dynamicAllocation
+        ? {
+            id: 'shared-queue-limits',
+            level: 'info',
+            title: `${int(layout.executors)} is the most this job can get, the queue decides`,
+            text: `${unknown} Executors scale with load, so the job asks only for what its tasks need and takes what the queue allows.`,
+            sources: ['yarnUserLimitFactor', 'yarnQueueMaxCapacity'],
+          }
+        : {
+            id: 'shared-fixed-count',
+            level: 'warn',
+            title: `${int(layout.executors)} is the most this job can get, the queue decides`,
+            text: `${unknown} With a fixed count the job asks for all ${int(layout.executors)} from the start, and the ones the queue cannot place keep waiting. Scaling with load asks only for what the tasks need.`,
+            sources: ['yarnUserLimitFactor', 'yarnQueueMaxCapacity', 'dynamicAllocation'],
+            fix: { label: 'Scale executors with load', patch: { dynamicAllocation: true } },
+          },
+    );
   }
 
   if (executor.heapMb > SPARK.largeHeapLimitMb) {
@@ -537,10 +726,10 @@ export function buildChecks(result) {
     checks.push({
       id: 'idle-cores',
       level: 'info',
-      title: `${plural(layout.idleCoresPerNode, 'core')} per node will sit idle`,
+      title: `${coreCount(layout.idleCoresPerNode)} per node will sit idle`,
       text: byMemory
         ? `Memory fits ${plural(layout.perNodeByMem, 'executor')} per node while cores would allow ${int(layout.perNodeByCores)}.`
-        : `${plural(layout.perNode, 'executor')} × ${plural(r.executorCores, 'core')} uses ${int(layout.perNode * r.executorCores)} of ${int(r.usableCores)} cores.`,
+        : `${plural(layout.perNode, 'executor')} × ${plural(r.executorCores, 'core')} uses ${int(layout.perNode * r.executorCores)} of ${trim(r.usableCores, 2)} cores.`,
       sources: [],
       ...(byMemory && inputs.executorMemMb != null
         ? { fix: { label: 'Let the tool pick the memory', patch: { executorMemMb: null } } }
@@ -562,7 +751,21 @@ export function buildChecks(result) {
     });
   }
 
-  if (r.usableMemMb > r.ramMb * SPARK.maxShareOfRam + 1) {
+  if (r.usableMemMb >= r.ramMb) {
+    checks.push({
+      id: 'node-memory-overcommitted',
+      level: 'warn',
+      title: `${onYarn ? 'Containers' : 'Pods'} may use ${percent(r.usableMemMb, r.ramMb)} of the node’s memory`,
+      text: `${onYarn ? 'YARN hands out' : 'Pods are offered'} ${mbExact(r.usableMemMb)} on a node that has ${mbExact(r.ramMb)}. Nothing is left for the operating system and its file cache, and full ${onYarn ? 'containers' : 'pods'} need more than the node has, so the node can run out of memory. The documentation suggests at most 75%. ${
+        onGcp
+          ? 'Check the value against the cluster. When a node runs short of memory, the platform’s memory protection ends processes or containers.'
+          : onYarn
+            ? 'Check the value against yarn-site.xml.'
+            : 'Check the value against the allocatable memory of a node.'
+      }`,
+      sources: onGcp ? ['ramShare', 'gcpMemoryProtection'] : ['ramShare'],
+    });
+  } else if (r.usableMemMb > r.ramMb * SPARK.maxShareOfRam + 1) {
     checks.push({
       id: 'ram-share',
       level: 'info',
@@ -576,29 +779,97 @@ export function buildChecks(result) {
       id: 'cores-oversubscribed',
       level: 'info',
       title: 'More cores are offered than the node has',
-      text: `${int(r.usableCores)} cores are offered on a node with ${int(r.nodeCores)}. Tasks will share physical CPUs.`,
+      text: `${trim(r.usableCores, 2)} cores are offered on a node with ${int(r.nodeCores)}. Tasks will share physical CPUs.`,
       sources: ['yarnNodeCores'],
     });
   }
 
-  if (inputs.language === 'python' && onYarn && inputs.pysparkMemMb === 0 && r.overheadFactor < SPARK.overheadFactorNonJvmK8s) {
+  const containerEnded = onYarn
+    ? 'YARN ends a container that uses more memory than it asked for.'
+    : 'Kubernetes ends a container that goes over its memory limit, and Spark sets that limit to heap plus overhead.';
+  /** @type {SourceId[]} */
+  const containerEndedSources = onYarn ? ['yarnPmemCheck'] : ['k8sMemoryLimit', 'k8sLimitKill'];
+
+  if (executor.overheadMb < OVERHEAD_TYPICAL_LOW * executor.heapMb) {
+    checks.push({
+      id: 'overhead-low',
+      level: 'warn',
+      title: 'Non-heap overhead is below what Spark calls typical',
+      text: `The executor has ${mbExact(executor.overheadMb)} of non-heap overhead, ${trim((executor.overheadMb / executor.heapMb) * 100, 0)}% of its ${size(executor.heapMb)} heap. Spark’s documentation puts the typical need at 6 to 10%. ${containerEnded}`,
+      sources: ['overheadPurpose', ...containerEndedSources],
+      fix: { label: 'Use Spark’s default overhead', patch: { overheadFactor: null, minOverheadMb: SPARK.minOverheadMb } },
+    });
+  }
+
+  if (inputs.language === 'python' && inputs.pysparkMemMb === 0 && r.overheadFactor < SPARK.overheadFactorNonJvmK8s) {
     checks.push({
       id: 'python-overhead',
       level: 'warn',
-      title: 'Python workers have little room',
-      text: `Python workers live in the non-heap memory, which is ${mbExact(executor.overheadMb)} per executor here. On Kubernetes Spark raises the factor to 0.40 for Python for this reason; on YARN it stays at 0.10 unless you change it.`,
-      sources: ['pysparkInOverhead', 'overheadNonJvm', 'overheadFactor'],
+      title: 'Python workers can push the executor over its memory',
+      text: `Python workers run outside the heap, in the ${mbExact(executor.overheadMb)} of non-heap overhead. If they use more, the executor goes over ${
+        onYarn ? 'what it asked for and YARN ends the container' : 'its memory limit and Kubernetes ends the container'
+      }. Spark’s documentation says such jobs commonly fail with “Memory Overhead Exceeded” errors, and uses 0.40 on Kubernetes for that reason. ${
+        onYarn
+          ? `On YARN the factor stays at ${trim(SPARK.overheadFactor, 2)} unless you change it${inputs.overheadFactor != null ? `, and you set ${trim(r.overheadFactor, 2)}` : ''}.`
+          : `You set the factor to ${trim(r.overheadFactor, 2)}.`
+      }`,
+      sources: ['pysparkInOverhead', 'overheadNonJvm', 'overheadFactor', ...containerEndedSources],
       fix: { label: 'Use 0.40', patch: { overheadFactor: SPARK.overheadFactorNonJvmK8s } },
     });
   }
 
-  if (inputs.memoryFraction !== SPARK.memoryFraction || inputs.storageFraction !== SPARK.storageFraction) {
+  if (inputs.memoryFraction > SPARK.memoryFraction) {
+    const managed = executor.heapMb - executor.regions.reservedMb;
+    checks.push({
+      id: 'memory-fraction-raised',
+      level: 'warn',
+      title: 'Less heap is left as a guard against out-of-memory errors',
+      text: `At ${trim(inputs.memoryFraction, 2)}, your own objects and Spark’s metadata get ${size(executor.regions.userMb)} of the heap. At the default ${SPARK.memoryFraction} they get ${size(managed * (1 - SPARK.memoryFraction))}. The documentation keeps that space as a safeguard against out-of-memory errors and recommends the default.`,
+      sources: ['memoryFraction', 'fractionsLeaveDefault'],
+      fix: {
+        label: 'Restore the defaults',
+        patch: { memoryFraction: SPARK.memoryFraction, storageFraction: SPARK.storageFraction },
+      },
+    });
+  }
+  /** @type {{ title: string, text: string, source: SourceId }[]} */
+  const moved = [
+    ...(inputs.memoryFraction < SPARK.memoryFraction
+      ? [
+          {
+            title: 'Less of the heap goes to execution and storage',
+            text: `Execution and storage share ${trim(inputs.memoryFraction * 100, 0)}% of the heap instead of ${trim(SPARK.memoryFraction * 100, 0)}%, so tasks spill to disk and cached data is pushed out more often.`,
+            source: /** @type {const} */ ('memoryFractionLower'),
+          },
+        ]
+      : []),
+    ...(inputs.storageFraction > SPARK.storageFraction
+      ? [
+          {
+            title: 'More memory is protected for cached data, less is left for tasks',
+            text: `${trim(inputs.storageFraction * 100, 0)}% of the shared memory is protected for cached data instead of ${trim(SPARK.storageFraction * 100, 0)}%, so tasks have less working memory and spill more often.`,
+            source: /** @type {const} */ ('storageFractionHigher'),
+          },
+        ]
+      : []),
+    ...(inputs.storageFraction < SPARK.storageFraction
+      ? [
+          {
+            title: 'Less memory is protected for cached data',
+            text: `${trim(inputs.storageFraction * 100, 0)}% of the shared memory is protected for cached data instead of ${trim(SPARK.storageFraction * 100, 0)}%, so tasks can push more cached blocks out when they need memory.`,
+            source: /** @type {const} */ ('storageFraction'),
+          },
+        ]
+      : []),
+  ];
+  const firstMoved = moved[0];
+  if (firstMoved) {
     checks.push({
       id: 'fractions-changed',
       level: 'info',
-      title: 'The heap split is not the default',
-      text: 'The docs say most workloads should leave both fractions alone.',
-      sources: ['fractionsLeaveDefault'],
+      title: firstMoved.title,
+      text: `${moved.map((item) => item.text).join(' ')} The docs say most workloads should leave both fractions alone.`,
+      sources: [...moved.map((item) => item.source), 'fractionsLeaveDefault'],
       fix: {
         label: 'Restore the defaults',
         patch: { memoryFraction: SPARK.memoryFraction, storageFraction: SPARK.storageFraction },
@@ -607,15 +878,27 @@ export function buildChecks(result) {
   }
 
   if (workload) {
+    // With a cache on, a full cache holds part of the shared memory, and tasks get what is left.
+    const shareMb = workload.cache ? workload.cache.taskShareMb : workload.taskShareMb;
+    const atMost = workload.cache
+      ? `With the cache full, a task can count on at most ${size(shareMb)}.`
+      : `A task can count on at most ${size(shareMb)}.`;
+    const squeezed =
+      workload.cache != null && workload.worstNeedMb <= workload.taskShareMb && workload.worstNeedMb > workload.cache.taskShareMb;
     // Fewer cores alone would shrink the executor with them. Keeping its memory is what raises each task's share.
     /** @type {Check['fix']} */
-    const fewerTasks =
-      r.executorCores > 1
-        ? {
-            label: `Run ${plural(r.executorCores - 1, 'task')} per executor, keep its ${size(executor.heapMb)}`,
-            patch: { executorCores: r.executorCores - 1, executorMemMb: executor.heapMb },
-          }
-        : undefined;
+    let fewerTasks;
+    if (r.executorCores > 1) {
+      /** @type {Partial<Inputs>} */
+      const patch = { executorCores: r.executorCores - 1, executorMemMb: executor.heapMb };
+      const busy = calculate({ ...inputs, ...patch }).usage?.taskCores;
+      // The cost is said on the button: cores that stop running tasks.
+      const cost = busy != null && busy < usage.taskCores ? ` (${int(busy)} of ${int(usage.taskCores)} task cores stay busy)` : '';
+      fewerTasks = {
+        label: `Run ${plural(r.executorCores - 1, 'task')} per executor, keep its ${size(executor.heapMb)}${cost}`,
+        patch,
+      };
+    }
     if (!workload.fits) {
       const safe = workload.largestSafeSplitMb;
       /** @type {Check['fix']} */
@@ -629,58 +912,138 @@ export function buildChecks(result) {
       checks.push({
         id: 'task-memory',
         level: 'warn',
-        title: 'A task may need more memory than its share',
-        text: `One input partition of ${size(workload.splitMb)} grows to about ${size(workload.taskNeedMb)} in memory. With ${plural(r.executorCores, 'task')} running at once, each can count on about ${size(workload.taskShareMb)} of the executor’s working memory. Beyond that Spark spills to disk, or fails if the data cannot be spilled. This is a rough estimate.`,
-        sources: ['blockExpansion', 'unifiedMemory', 'taskMemoryShare', 'smallerTasks'],
+        title: `A task reading one partition needs ${size(workload.taskNeedMb)} and gets ${size(shareMb)}`,
+        text: `One input partition of ${size(workload.splitMb)} grows to about ${size(workload.taskNeedMb)} in memory. ${plural(r.executorCores, 'task')} run at once and share the executor’s working memory. ${atMost} ${SPILL_OR_FAIL} This is a rough estimate.`,
+        sources: ['blockExpansion', 'unifiedMemory', 'taskMemoryShare', 'reduceTaskOom', 'smallerTasks'],
         ...(fix ? { fix } : {}),
       });
     }
     if (workload.shuffleNeedMb > workload.taskShareMb) {
-      const skewed = inputs.skew > 1 ? `, and the largest is ${int(inputs.skew)} times that` : '';
-      checks.push({
-        id: 'shuffle-memory',
-        level: 'warn',
-        title: 'A task after a join or group-by may need more memory than its share',
-        text: `A typical partition after a shuffle is about ${size(workload.shufflePartitionMb)}${skewed}. In memory the task that handles it needs about ${size(workload.shuffleNeedMb)}, and a task can count on at most ${size(workload.taskShareMb)}. Beyond that Spark spills to disk, or fails if the operation cannot spill. Adaptive execution splits skewed partitions in sort-merge joins, not elsewhere. This assumes the shuffle carries as much data as the input.`,
-        sources: ['taskMemoryShare', 'aqeSkewJoin', 'shuffleEstimate'],
-        ...(fewerTasks ? { fix: fewerTasks } : {}),
-      });
-    } else if (workload.fits && workload.level === 'tight') {
+      const typical = workload.shufflePartitionMb;
+      const largest = typical * inputs.skew;
+      const estimate = 'This assumes the shuffle carries as much data as the input.';
+      const most = atMost;
+      // The button is offered only when it is enough: one task fewer, same heap, and the largest task fits.
+      const fewerFits =
+        fewerTasks != null &&
+        (() => {
+          const after = calculate({ ...inputs, ...fewerTasks.patch }).workload;
+          return after != null && after.shuffleNeedMb <= after.taskShareMb;
+        })();
+      if (inputs.skew > 1) {
+        const typicalFits = typical * inputs.expansion <= workload.taskShareMb;
+        const tests = `${size(largest)} is over ${SPARK.skewFactor} × ${size(typical)} and over ${SPARK.skewThresholdMb} MB`;
+        const join = workload.aqeSplitsSkew
+          ? typicalFits
+            ? `In a join, adaptive execution splits this partition (${tests}), so the join is safe. In a group-by or a window it does not. There the task spills to disk, and it can fail with an out-of-memory error if the operation cannot spill.`
+            : `In a join, adaptive execution splits this partition (${tests}), but a typical partition is still too large for a task’s share. ${SPILL_OR_FAIL}`
+          : `Adaptive execution does not split this partition, even in a join: ${size(largest)} is not over ${
+              inputs.skew <= SPARK.skewFactor ? `${SPARK.skewFactor} × ${size(typical)}` : `${SPARK.skewThresholdMb} MB`
+            }. ${SPILL_OR_FAIL}`;
+        checks.push({
+          id: 'shuffle-memory',
+          level: 'warn',
+          title: `The largest partition needs ${size(workload.shuffleNeedMb)} and a task gets ${size(shareMb)}`,
+          text: `A typical partition after a shuffle is about ${size(typical)}. The largest is ${int(inputs.skew)} times that, ${size(largest)}. In memory its task needs about ${size(workload.shuffleNeedMb)}. ${most} ${join}${
+            fewerFits ? '' : ' Split the hot key in the query, or filter it out and handle it apart.'
+          } ${estimate}`,
+          sources: ['taskMemoryShare', 'reduceTaskOom', 'aqeSkewJoin', 'aqeSkewFactor', 'aqeSkewThreshold', 'shuffleEstimate'],
+          ...(fewerFits && fewerTasks ? { fix: fewerTasks } : {}),
+        });
+      } else {
+        checks.push({
+          id: 'shuffle-memory',
+          level: 'warn',
+          title: `A task after a shuffle needs ${size(workload.shuffleNeedMb)} and gets ${size(shareMb)}`,
+          text: `A typical partition after a join or group-by is about ${size(typical)}. In memory the task that handles it needs about ${size(workload.shuffleNeedMb)}. ${most} ${SPILL_OR_FAIL} ${estimate}`,
+          sources: ['taskMemoryShare', 'reduceTaskOom', 'shuffleEstimate'],
+          ...(fewerTasks ? { fix: fewerTasks } : {}),
+        });
+      }
+    } else if (workload.fits && workload.level === 'tight' && !squeezed) {
       checks.push({
         id: 'task-tight',
         level: 'info',
         title: 'Tasks fit, unless they all peak at once',
-        text: `The largest task needs about ${size(workload.worstNeedMb)}. With ${plural(r.executorCores, 'task')} running, each is sure of ${size(workload.guaranteedMb)} and can take up to ${size(workload.taskShareMb)} when the others use less. Expect some spilling to disk under load.`,
+        text: `The largest task needs about ${size(workload.worstNeedMb)}. With ${plural(r.executorCores, 'task')} running, each is sure of ${size(workload.guaranteedMb)} and can take up to ${size(workload.taskShareMb)} when the others use less${
+          workload.cache ? `, or ${size(shareMb)} once the cache is full` : ''
+        }. Expect some spilling to disk under load.`,
         sources: ['taskMemoryShare'],
+      });
+    }
+    if (workload.cache && squeezed) {
+      const { heldMb, taskShareMb } = workload.cache;
+      checks.push({
+        id: 'cache-squeezes-tasks',
+        level: 'warn',
+        title: 'With the cache full, the largest task no longer fits',
+        text: `Cached blocks inside the protected part of storage cannot be pushed out. On each executor that is ${size(heldMb)}. What is left for ${plural(r.executorCores, 'task')} is ${size(executor.regions.unifiedMb - heldMb)}, so one task gets at most ${size(taskShareMb)}. The largest task needs about ${size(workload.worstNeedMb)}. ${SPILL_OR_FAIL}`,
+        sources: ['executionEvictsStorage', 'storageFraction', 'taskMemoryShare', 'reduceTaskOom'],
+      });
+    }
+    if (workload.cache && inputs.dynamicAllocation) {
+      checks.push({
+        id: 'cache-holds-executors',
+        level: 'info',
+        title: 'Executors that hold cached data are not given back',
+        text: `Executors scale with load, but Spark never removes one that holds cached data. Once the input is cached, this job keeps up to ${plural(layout.executors, 'executor')} until it ends or drops the cache with unpersist().${
+          inputs.sharedCluster ? ' Other jobs cannot use them.' : ''
+        }`,
+        sources: ['dynamicAllocationCached'],
       });
     }
     if (workload.cache && workload.cache.level !== 'fits') {
       const { needMb, protectedMb, poolMb, level } = workload.cache;
+      const guess = `${size(needMb)} is the input times its size in memory, an upper guess. A DataFrame cache is stored by column and compressed, and the documentation gives no ratio.`;
+      const next = 'Cache only the columns and rows you reuse, or measure the real size on the Storage page of the Spark UI.';
       checks.push(
         level === 'over'
           ? {
               id: 'cache-fit',
               level: 'warn',
-              title: 'The cached data does not fit in memory',
-              text: `The input is about ${size(needMb)} in memory. All ${plural(layout.placed, 'executor')} together have ${size(poolMb)} for execution and storage. With the default storage level, partitions that do not fit are recomputed every time they are needed.`,
-              sources: ['cacheNotFit', 'unifiedMemory'],
+              title: 'The cached data may not fit in memory',
+              text: `All ${plural(layout.placed, 'executor')} together have ${size(poolMb)} for execution and storage, and the cache could need ${size(needMb)}. A DataFrame cache (.cache() or CACHE TABLE) keeps what does not fit on local disk, so reading it back is slower. An RDD cache drops those partitions and recomputes them each time they are needed. ${guess} ${next}`,
+              sources: ['sqlCacheStorageLevel', 'cacheNotFit', 'sqlCacheColumnar', 'unifiedMemory', 'measureInStorageTab'],
             }
           : {
               id: 'cache-tight',
               level: 'info',
               title: 'The cached data fits only while execution is quiet',
-              text: `The input is about ${size(needMb)} in memory. Only ${size(protectedMb)} of storage is protected. When shuffles and joins need memory, they push cached blocks out until storage is down to that.`,
-              sources: ['executionEvictsStorage', 'storageFraction'],
+              text: `The cache could need ${size(needMb)}, and only ${size(protectedMb)} of storage is protected. When shuffles and joins need memory, they push cached blocks out until storage is down to that. A DataFrame cache (.cache() or CACHE TABLE) moves those blocks to local disk. An RDD cache drops them and recomputes them when needed. ${guess} ${next}`,
+              sources: ['executionEvictsStorage', 'storageFraction', 'sqlCacheStorageLevel', 'cacheNotFit', 'sqlCacheColumnar', 'measureInStorageTab'],
             },
       );
     }
     if (workload.splitMb < inputs.maxPartitionMb) {
+      // Executors whose cores, at this many partitions per core, come to one partition of the full size each.
+      const enough = Math.floor(workload.dataMb / (inputs.maxPartitionMb * inputs.tasksPerCore * r.executorCores));
+      const fewer = enough >= 1 && enough < layout.placed ? enough : 0;
       checks.push({
         id: 'split-by-cores',
         level: 'info',
-        title: `Spark will read in ${size(workload.splitMb)} partitions, not ${size(inputs.maxPartitionMb)}`,
-        text: `The data is small for this cluster: ${size(workload.dataMb)} over ${int(usage.taskCores)} cores is ${size(workload.bytesPerCoreMb)} per core, and Spark shrinks partitions so every core gets one.`,
-        sources: ['fileSplitSize'],
+        title: `Spark will read in ${fineSize(workload.splitMb)} partitions, not ${size(inputs.maxPartitionMb)}`,
+        text: `The data is small for this cluster. Spark divides the input by spark.default.parallelism, which this plan sets to ${int(parallelism.defaultParallelism)}: ${size(workload.dataMb)} over ${int(parallelism.defaultParallelism)} partitions is ${fineSize(workload.bytesPerCoreMb)} each${
+          workload.bytesPerCoreMb < SPARK.openCostMb ? `, and Spark does not go below ${SPARK.openCostMb} MB` : ''
+        }. The read becomes ${plural(workload.readPartitions, 'small task')}.${
+          fewer
+            ? ` ${plural(fewer, 'executor')} would be enough to read it in ${int(inputs.maxPartitionMb)} MB partitions.${
+                inputs.dynamicAllocation
+                  ? ''
+                  : ' Scaling executors with load is the other way: the job then holds only what its tasks need.'
+              }`
+            : ''
+        }`,
+        sources: fewer && !inputs.dynamicAllocation
+          ? ['fileSplitSize', 'fileSplitParallelism', 'defaultParallelismConf', 'dynamicAllocation']
+          : ['fileSplitSize', 'fileSplitParallelism', 'defaultParallelismConf'],
+        ...(fewer
+          ? {
+              fix: {
+                label: `Use ${plural(fewer, 'executor')}: enough for ${plural(Math.ceil(workload.dataMb / inputs.maxPartitionMb), 'partition')} of ${int(inputs.maxPartitionMb)} MB`,
+                patch: { executorCount: fewer },
+              },
+            }
+          : {}),
       });
     } else if (workload.partitionsPerCore < 1) {
       checks.push({

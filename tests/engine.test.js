@@ -203,11 +203,30 @@ test('data check: partitions, memory per task and shuffle partitions', () => {
   assert.equal(parallelism.shufflePartitions, 16000);
 });
 
-test('data check: small inputs are cut so every core gets a partition', () => {
-  const { workload } = run({ dataGb: 1 });
-  assert.ok(workload);
-  assert.ok(Math.abs(workload.splitMb - 1024 / 156) < 1e-9);
-  assert.equal(workload.readPartitions, 156);
+test('data check: small inputs are divided by spark.default.parallelism, the value the tool sets', () => {
+  // 39 executors x 4 cores x 2 partitions per core = 312.
+  const five = run({ dataGb: 5 });
+  assert.ok(five.workload && five.parallelism);
+  assert.equal(five.parallelism.defaultParallelism, 312);
+  assert.ok(Math.abs(five.workload.bytesPerCoreMb - 5120 / 312) < 1e-9);
+  assert.ok(Math.abs(five.workload.splitMb - 5120 / 312) < 1e-9); // 16.4 MB
+  assert.equal(five.workload.readPartitions, 312);
+
+  // Large input: the divisor does not matter, the 128 MB ceiling does.
+  const large = run({ dataGb: 500 }).workload;
+  assert.equal(large?.splitMb, 128);
+  assert.equal(large?.readPartitions, 4000);
+
+  // Google Cloud plans 3 partitions per core: 468, so 5,120 / 468 = 10.9 MB.
+  const cloud = run({ manager: 'gcp', calculator: 'dominant', dynamicAllocation: true, tasksPerCore: 3, dataGb: 5 });
+  assert.equal(cloud.parallelism?.defaultParallelism, 468);
+  assert.ok(Math.abs((cloud.workload?.splitMb ?? 0) - 5120 / 468) < 1e-9);
+  assert.equal(cloud.workload?.readPartitions, 468);
+
+  // Spark never goes below the 4 MB open cost: 1,024 / 312 = 3.3 MB becomes 4 MB.
+  const one = run({ dataGb: 1 }).workload;
+  assert.equal(one?.splitMb, 4);
+  assert.equal(one?.readPartitions, 256);
 });
 
 test('data check: large partitions with heavy growth do not fit', () => {
@@ -356,4 +375,197 @@ test('one node, cores not counted: the Application Master does not take the only
   assert.equal(loose.blockers.length, 0);
   assert.equal(loose.layout?.placed, 1);
   assert.equal(run({ ...one, calculator: 'dominant' }).blockers[0]?.id, 'no-executors');
+});
+
+test('largest container that is not a multiple of the step: YARN grants it, Spark checks the raw request', () => {
+  // Heap 5,000 + overhead 500 = 5,500 requested. Rounded to 6,144, then held to the 6,000 MB maximum.
+  const ok = run({ maxAllocMb: 6000, executorMemMb: 5000 });
+  assert.deepEqual(ok.blockers, []);
+  assert.equal(ok.executor?.requestMb, 5500);
+  assert.equal(ok.executor?.containerMb, 6000);
+  assert.equal(ok.layout?.perNodeByMem, 8); // 49,152 / 6,000
+  // The same request against a 5,000 MB maximum is refused.
+  assert.equal(run({ maxAllocMb: 5000, executorMemMb: 5000 }).blockers[0]?.id, 'above-max-alloc');
+  // A request that equals the maximum passes: 5,455 + 545 = 6,000.
+  assert.deepEqual(run({ maxAllocMb: 6000, executorMemMb: 5455 }).blockers, []);
+  assert.equal(run({ maxAllocMb: 6000, executorMemMb: 5456 }).blockers[0]?.id, 'above-max-alloc');
+  // Left to the tool, the executor fills the largest container: 5,455 + 545 = 6,000.
+  const auto = run({ maxAllocMb: 6000 });
+  assert.equal(auto.executor?.heapMb, 5455);
+  assert.equal(auto.executor?.containerMb, 6000);
+  assert.equal(auto.executor?.cappedByMaxAlloc, true);
+  assert.equal(auto.layout?.maxExecutors, 39);
+});
+
+test('automatic cores keep the heap under 32 GB when that leaves no more cores idle', () => {
+  // 8 cores, 128 GB: 4 cores would give 2 executors of 43.6 GB. 2 cores give 4 of 21.8 GB, no core idle.
+  const eight = run({ nodeCores: 8, nodeMemGb: 128 });
+  assert.equal(eight.resolved.executorCores, 2);
+  assert.equal(eight.resolved.autoCoresBeforeHeapRule, 4);
+  assert.equal(eight.executor?.heapMb, 22342);
+  assert.equal(eight.layout?.maxExecutors, 39);
+  assert.equal(eight.layout?.idleCoresPerNode, 0);
+
+  const sixteen = run({ nodeCores: 16, nodeMemGb: 256 });
+  assert.equal(sixteen.resolved.executorCores, 2);
+  assert.equal(sixteen.executor?.heapMb, 22342);
+  assert.equal(sixteen.layout?.maxExecutors, 79);
+
+  // 5 cores, 64 GB: 4, 3 and 2 cores would each leave a core idle, so 5 stays and the heap stays large.
+  const five = run({ nodeCores: 5, nodeMemGb: 64, calculator: 'dominant' });
+  assert.equal(five.resolved.executorCores, 5);
+  assert.equal(five.resolved.autoCoresBeforeHeapRule, null);
+  assert.equal(five.executor?.heapMb, 44684);
+  assert.equal(run({ nodeCores: 5, nodeMemGb: 64 }).resolved.executorCores, 5);
+
+  // A manual choice is left alone.
+  assert.equal(run({ nodeCores: 8, nodeMemGb: 128, executorCores: 4, calculator: 'dominant' }).executor?.heapMb, 44684);
+  assert.equal(run({ nodeCores: 8, nodeMemGb: 128, executorMemMb: 40000 }).resolved.executorCores, 4);
+  // The default is under 32 GB already.
+  assert.equal(run().resolved.autoCoresBeforeHeapRule, null);
+});
+
+test('room for the Application Master: every executor shrinks a little when that seats one more', () => {
+  // 2 nodes of 4 cores and 16 GB, memory only. One 12,288 MB executor per node left none beside the
+  // Application Master (1,024 MB). At 11,264 MB (heap 10,240 + 1,024) both nodes hold one.
+  const two = run({ workers: 2, nodeCores: 4, nodeMemGb: 16 });
+  assert.equal(two.layout?.maxExecutors, 2);
+  assert.equal(two.executor?.heapMb, 10240);
+  assert.equal(two.executor?.containerMb, 11264);
+  assert.equal(two.layout?.sizedForDriver, true);
+  assert.equal(two.layout?.onDriverNode, 1);
+  assert.equal(two.usage?.memUsedMb, 2 * 11264 + 1024);
+
+  // The owner's case: 10 nodes of 2 cores and 32 GB. (24,576 - 1,024) = 23,552 = 21,411 + 2,141.
+  const ten = run({ workers: 10, nodeCores: 2, nodeMemGb: 32 });
+  assert.equal(ten.layout?.maxExecutors, 10);
+  assert.equal(ten.executor?.heapMb, 21411);
+  assert.equal(ten.layout?.sizedForDriver, true);
+  // YARN does not count the Application Master's core here, and neither does the tool.
+  assert.equal(ten.layout?.driverCoreCounted, false);
+  assert.equal(ten.usage?.coresUsed, 20);
+
+  // One node: 4 of 10,240 MB (40,960 MB of heap) beat 3 of 11,171 MB (33,513 MB).
+  const one = run({ workers: 1 });
+  assert.equal(one.layout?.maxExecutors, 4);
+  assert.equal(one.executor?.heapMb, 10240);
+
+  // Default: 40 x 10,240 MB is less heap than 39 x 11,171 MB, so nothing changes.
+  const standard = run();
+  assert.equal(standard.layout?.maxExecutors, 39);
+  assert.equal(standard.executor?.heapMb, 11171);
+  assert.equal(standard.layout?.sizedForDriver, false);
+  assert.equal(standard.layout?.driverCoreCounted, true);
+
+  // Memory and cores: the Application Master holds a core, so 9 is right.
+  const counted = run({ workers: 10, nodeCores: 2, nodeMemGb: 32, calculator: 'dominant' });
+  assert.equal(counted.layout?.maxExecutors, 9);
+  assert.equal(counted.executor?.heapMb, 22342);
+  assert.equal(counted.layout?.sizedForDriver, false);
+
+  // Google Cloud counts cores by default: 39 stays.
+  const cloud = run({ manager: 'gcp', calculator: 'dominant', dynamicAllocation: true, tasksPerCore: 3 });
+  assert.equal(cloud.layout?.maxExecutors, 39);
+  assert.equal(cloud.executor?.heapMb, 11171);
+
+  // A chosen executor memory is never resized.
+  assert.equal(run({ workers: 2, nodeCores: 4, nodeMemGb: 16, executorMemMb: 11171 }).layout?.maxExecutors, 1);
+  // Cluster mode, memory only: the driver's core is counted, so the driver's node keeps fewer.
+  assert.equal(run({ workers: 1, deployMode: 'cluster' }).layout?.maxExecutors, 3);
+  // Where YARN's largest container already keeps executors small, nothing shrinks and nothing changes.
+  const capped = run({ maxAllocMb: 8192 });
+  assert.equal(capped.layout?.maxExecutors, 39);
+  assert.equal(capped.layout?.sizedForDriver, false);
+});
+
+test('the resized layout never asks a node for more memory than it offers', () => {
+  for (const workers of [1, 2, 3, 10]) {
+    for (const [nodeCores, nodeMemGb] of [[2, 8], [2, 32], [4, 16], [5, 64], [8, 32], [16, 64], [3, 12]]) {
+      for (const minAllocMb of [1, 512, 1024, 2048]) {
+        for (const deployMode of /** @type {const} */ (['client', 'cluster'])) {
+          const result = run({ workers, nodeCores, nodeMemGb, minAllocMb, deployMode });
+          const { layout, executor, driver, resolved } = result;
+          if (!layout || !executor) continue;
+          const label = `${workers} x ${nodeCores}c ${nodeMemGb}g step ${minAllocMb} ${deployMode}`;
+          const onDriverNode = layout.onDriverNode * executor.containerMb + (driver ? driver.containerMb : 0);
+          assert.ok(onDriverNode <= resolved.usableMemMb, `${label}: driver node memory`);
+          assert.ok(layout.perNode * executor.containerMb <= resolved.usableMemMb, `${label}: node memory`);
+          if (layout.sizedForDriver) assert.equal(layout.onDriverNode, layout.perNode, `${label}: same on every node`);
+        }
+      }
+    }
+  }
+});
+
+test('Kubernetes: allocatable CPU can be a fraction', () => {
+  // GKE leaves 15.89 of 16 vCPU to pods: 3 executors of 5 cores per node.
+  const { layout, resolved, executor, blockers } = run({ manager: 'k8s', usableCores: 15.89 });
+  assert.deepEqual(blockers, []);
+  assert.equal(resolved.executorCores, 5);
+  assert.equal(layout?.perNode, 3);
+  assert.equal(layout?.maxExecutors, 30);
+  assert.equal(executor?.heapMb, 14895);
+  assert.ok(Math.abs((layout?.idleCoresPerNode ?? 0) - 0.89) < 1e-9);
+});
+
+test('skew: adaptive execution splits a partition over 5 times the typical size and over 256 MB', () => {
+  assert.equal(SPARK.skewFactor, 5);
+  assert.equal(SPARK.skewThresholdMb, 256);
+  // 500 GB: 8,000 shuffle partitions of 64 MB.
+  assert.equal(run({ dataGb: 500, skew: 10 }).workload?.aqeSplitsSkew, true); // 640 MB
+  assert.equal(run({ dataGb: 500, skew: 5 }).workload?.aqeSplitsSkew, false); // 5 times is not over 5 times
+  assert.equal(run({ dataGb: 500, skew: 6 }).workload?.aqeSplitsSkew, true); // 384 MB
+  assert.equal(run({ dataGb: 500, skew: 1 }).workload?.aqeSplitsSkew, false);
+  // 10 GB over 312 partitions is 32.8 MB. Ten times that is 328 MB: split. Six times is 197 MB: under 256 MB.
+  assert.equal(run({ dataGb: 10, skew: 10 }).workload?.aqeSplitsSkew, true);
+  assert.equal(run({ dataGb: 10, skew: 6 }).workload?.aqeSplitsSkew, false);
+  // Any skew of 1 or more is taken as it is.
+  assert.equal(run({ dataGb: 500, skew: 100 }).workload?.shuffleNeedMb, 64 * 3 * 100);
+});
+
+test('a fixed executor count is never shrunk for a seat or a heap rule that does not help it', () => {
+  // Room for the Application Master: 1 of 2 asked for. The other node holds it, so nothing shrinks.
+  const one = run({ workers: 2, nodeCores: 4, nodeMemGb: 16, executorCount: 1 });
+  assert.equal(one.executor?.heapMb, 11171);
+  assert.equal(one.layout?.sizedForDriver, false);
+  assert.equal(one.layout?.placed, 1);
+  // One node, 3 asked for: 3 x 12,288 + 1,024 = 37,888 MB fits in 49,152 MB as it is.
+  const three = run({ workers: 1, executorCount: 3 });
+  assert.equal(three.executor?.heapMb, 11171);
+  assert.equal(three.layout?.sizedForDriver, false);
+  // Asking for the 4th is what makes shrinking worth it.
+  const four = run({ workers: 1, executorCount: 4 });
+  assert.equal(four.executor?.heapMb, 10240);
+  assert.equal(four.layout?.placed, 4);
+  // More than fit: the count that is placed is what is judged. 10 x 21,411 beats 9 x 22,342.
+  const many = run({ workers: 10, nodeCores: 2, nodeMemGb: 32, executorCount: 50 });
+  assert.equal(many.executor?.heapMb, 21411);
+  assert.equal(many.layout?.placed, 10);
+
+  // Heap rule: 10 executors of 4 cores must not become 10 of 2 cores, which is half the job.
+  const ten = run({ nodeCores: 8, nodeMemGb: 128, executorCount: 10 });
+  assert.equal(ten.resolved.executorCores, 4);
+  assert.equal(ten.executor?.heapMb, 44684);
+  assert.equal(ten.usage?.taskCores, 40);
+  const scaling = run({ nodeCores: 8, nodeMemGb: 128, executorCount: 10, dynamicAllocation: true });
+  assert.equal(scaling.resolved.executorCores, 4);
+  assert.equal(scaling.usage?.taskCores, 40);
+  // Left to the tool, the count follows the size: 39 of 2 cores.
+  assert.equal(run({ nodeCores: 8, nodeMemGb: 128, dynamicAllocation: true }).resolved.executorCores, 2);
+  assert.equal(run({ nodeCores: 8, nodeMemGb: 128, dynamicAllocation: true }).layout?.executors, 39);
+});
+
+test('skew in a join: the level once adaptive execution has split the partition', () => {
+  // 64 MB x 3 x 10 = 1,920 MB is over the 1,631 MB share. Split, the largest task is the 384 MB scan.
+  const split = run({ dataGb: 500, skew: 10 }).workload;
+  assert.equal(split?.level, 'over');
+  assert.equal(split?.levelInJoin, 'fits');
+  // Not split (5 times is not over 5 times): both levels are the same.
+  const kept = run({ dataGb: 500, skew: 5, expansion: 6 }).workload;
+  assert.equal(kept?.level, 'over');
+  assert.equal(kept?.levelInJoin, 'over');
+  // No skew: the same.
+  assert.equal(run({ dataGb: 500 }).workload?.levelInJoin, run({ dataGb: 500 }).workload?.level);
+  // Split, but a typical partition is too large on its own: still over.
+  assert.equal(run({ dataGb: 500, skew: 10, expansion: 30 }).workload?.levelInJoin, 'over');
 });

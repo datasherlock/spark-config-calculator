@@ -29,8 +29,11 @@ import { CALCULATOR_NAMES, calculatorAdvice } from './advice.js';
  * @typedef {FieldBase & {
  *   type: 'number', min: number, max: number, step: number,
  *   unit?: string, scale?: number, integer?: boolean,
+ *   decimals?: number, whole?: (i: Inputs) => boolean,
  *   auto?: string, stepper?: boolean
- * }} NumberField  auto: text shown when the value is left to the tool
+ * }} NumberField  auto: text shown when the value is left to the tool.
+ *   decimals: places kept when the field is not an integer (4 if not given).
+ *   whole: the platforms on which a field that takes decimals is a whole number after all.
  *
  * @typedef {FieldBase & {
  *   type: 'choice', options: { value: string | number, label: string }[]
@@ -52,9 +55,16 @@ const onYarn = (/** @type {Inputs} */ i) => i.manager !== 'k8s';
 const onGcp = (/** @type {Inputs} */ i) => i.manager === 'gcp';
 const hasData = (/** @type {Inputs} */ i) => i.dataGb != null;
 
+/** What counting cores does, and what it does not. Same words as the advice on which way YARN should count. */
+const CORES_ARE_BOOKED_NOT_RESERVED =
+  'Counting cores stops YARN from booking more cores on a node than the node offers. It does not reserve CPUs for a job; that takes cgroups.';
+
 /** Said on every input that describes how the cluster was built, when the cluster is a managed one. */
 const FIXED_AT_CREATION =
   ' On Managed Service for Apache Spark this is fixed when the cluster is created. A job cannot change it.';
+
+/** Skew choices: how many times a typical partition the largest one is. 1 is no skew. */
+export const SKEW_CHOICES = /** @type {const} */ ([1, 2, 5, 10, 20, 50, 100]);
 
 /** @type {Field[]} */
 export const FIELDS = [
@@ -128,9 +138,13 @@ export const FIELDS = [
     auto: '75% of node memory',
     help: (i) =>
       onYarn(i)
-        ? `Copy the real value from yarn-site.xml or the ResourceManager page. Until you do, the tool assumes 75% of node memory, the most the Spark docs suggest giving to Spark.${onGcp(i) ? FIXED_AT_CREATION : ''}`
+        ? `Copy the real value from yarn-site.xml or the ResourceManager page. Until you do, the tool assumes 75% of node memory, the most the Spark docs suggest giving to Spark.${
+            onGcp(i)
+              ? FIXED_AT_CREATION
+              : ' YARN does not work this out from the node. It is whatever yarn.nodemanager.resource.memory-mb says, 8,192 MB if nobody set it. Read Total Resource for a node on the ResourceManager Nodes page.'
+          }`
         : 'Copy the allocatable memory from "kubectl describe node". Until you do, the tool assumes 75% of node memory, the most the Spark docs suggest giving to Spark.',
-    sources: ['ramShare', 'yarnNodeMemory', 'gcpClusterProperties'],
+    sources: ['ramShare', 'yarnNodeMemory', 'yarnNodeMemoryUnset', 'gcpClusterProperties'],
   },
   {
     key: 'usableCores',
@@ -142,13 +156,15 @@ export const FIELDS = [
     min: 1,
     max: 4096,
     step: 1,
-    integer: true,
+    // Kubernetes reports allocatable CPU with decimals, such as 15.89. YARN hands out whole cores.
+    decimals: 2,
+    whole: onYarn,
     auto: 'all cores',
     help: (i) =>
       onYarn(i)
         ? 'The Spark docs give no rule for holding cores back, so the tool uses them all. Lower this if services on the node need CPU. YARN holds executors to this number only when it counts memory and cores. The tool’s own plan keeps one task per core either way.'
-        : 'The Spark docs give no rule for holding cores back, so the tool uses them all. Lower this to the allocatable CPU of the node.',
-    sources: ['yarnNodeCores', 'yarnResourceCalculator'],
+        : 'Copy allocatable CPU from kubectl describe node. It is a little less than the cores of the node, and it can have decimals, such as 15.89. Kubernetes gives pods no more than that. Until you enter it, the tool uses every core, which is more than pods can get.',
+    sources: ['yarnNodeCores', 'yarnResourceCalculator', 'k8sAllocatable', 'k8sRequestCores'],
   },
   {
     key: 'minAllocMb',
@@ -165,7 +181,7 @@ export const FIELDS = [
     show: onYarn,
     help: (i) =>
       `YARN rounds every container up to a multiple of this value. 1024 is the Hadoop default. Managed clusters often change it, so check yarn-site.xml.${onGcp(i) ? FIXED_AT_CREATION : ''}`,
-    sources: ['yarnMinAllocation', 'yarnRoundUp', 'gcpClusterProperties'],
+    sources: ['yarnMinAllocation', 'yarnRoundUp', 'yarnStepIsMinimum', 'gcpClusterProperties'],
   },
   {
     key: 'calculator',
@@ -191,9 +207,17 @@ export const FIELDS = [
       const where = onGcp(i)
         ? 'Managed Service for Apache Spark counts memory and cores from image version 2.2, and memory only on older images.'
         : 'Hadoop counts memory only unless the cluster was set up otherwise. Look for the resource calculator on the Scheduler page of the ResourceManager, or in capacity-scheduler.xml.';
-      return `What YARN looks at when it decides whether one more executor fits on a node. Memory only: it goes on until the memory is gone, so tasks can outnumber cores. Memory and cores: it stops when either runs out. ${where} ${advice ? `${advice.headline}: ${advice.why}` : ''}`;
+      return `What YARN looks at when it decides whether one more executor fits on a node. Memory only: it goes on until the memory is gone, so tasks can outnumber cores. Memory and cores: it stops when either runs out. YARN here means the Capacity Scheduler, Hadoop’s default. The Fair Scheduler rounds by its own increment setting and has no such choice. ${where} ${advice ? `${advice.headline}: ${advice.why}` : ''}`;
     },
-    sources: ['yarnResourceCalculator', 'yarnMemoryOnlyFit', 'sparkCoreRequests', 'gcpCalculator', 'calculatorChoice'],
+    sources: [
+      'yarnResourceCalculator',
+      'yarnMemoryOnlyFit',
+      'sparkCoreRequests',
+      'gcpCalculator',
+      'calculatorChoice',
+      'yarnDefaultScheduler',
+      'fairSchedulerIncrement',
+    ],
   },
   {
     key: 'sharedCluster',
@@ -202,8 +226,8 @@ export const FIELDS = [
     type: 'toggle',
     label: 'Other jobs run at the same time',
     show: onYarn,
-    help: 'Turn this on when this job shares the cluster with others while it runs. It does not change the sizes. It changes which way of counting the tool suggests for YARN, because only a cluster that counts cores keeps two jobs off the same cores.',
-    sources: ['yarnResourceCalculator', 'calculatorChoice'],
+    help: `Turn this on when this job shares the cluster with others while it runs. It does not change the sizes. The executor count then reads as the most this job can get, because the queue decides how much of the cluster one job may take. The commands get a queue name to fill in. It also changes which way of counting the tool suggests for YARN. ${CORES_ARE_BOOKED_NOT_RESERVED}`,
+    sources: ['yarnResourceCalculator', 'calculatorChoice', 'yarnUserLimitFactor', 'yarnQueueMaxCapacity', 'yarnQueue'],
   },
   {
     key: 'maxAllocVcores',
@@ -320,7 +344,7 @@ export const FIELDS = [
     part: 'overhead',
     code: 'of',
     type: 'number',
-    label: 'Non-heap share of heap',
+    label: 'Non-heap overhead, share of heap',
     property: 'spark.executor.memoryOverheadFactor',
     min: 0,
     max: 1,
@@ -334,7 +358,7 @@ export const FIELDS = [
     part: 'overhead',
     code: 'mo',
     type: 'number',
-    label: 'Smallest non-heap memory',
+    label: 'Smallest non-heap overhead',
     property: 'spark.executor.minMemoryOverhead',
     unit: 'MB',
     min: 0,
@@ -511,7 +535,7 @@ export const FIELDS = [
     part: 'tasks',
     code: 'x',
     type: 'choice',
-    label: 'Growth in memory',
+    label: 'Size in memory compared with on disk',
     options: [1, 2, 3, 5].map((n) => ({ value: n, label: `${n}×` })),
     show: hasData,
     help: 'Data takes more room in memory than on disk. The docs put a decompressed block at 2 or 3 times its size on disk. To know your real figure, cache a sample and read its size on the Storage page of the Spark UI.',
@@ -522,11 +546,11 @@ export const FIELDS = [
     part: 'tasks',
     code: 'sk',
     type: 'choice',
-    label: 'Largest partition',
-    options: [1, 2, 5, 10].map((n) => ({ value: n, label: `${n}×` })),
+    label: 'Skew: largest partition after a join',
+    options: SKEW_CHOICES.map((n) => ({ value: n, label: n === 1 ? 'none' : `${n}×` })),
     show: hasData,
-    help: 'How much larger the biggest partition after a join or group-by is than a typical one. 1× means even. A few very common keys cause skew. The task that gets the big partition needs that much more memory. Adaptive execution splits skewed partitions in sort-merge joins, but not in every operation.',
-    sources: ['aqeSkewJoin', 'taskMemoryShare'],
+    help: 'How much larger the biggest partition after a join or group-by is than a typical one. None means every partition is about the same size. A few very common keys cause skew. The task that gets the big partition needs that much more memory. In a join, adaptive execution splits a partition that is over 5 times the typical size and over 256 MB. In a group-by or a window it does not.',
+    sources: ['aqeSkewJoin', 'aqeSkewFactor', 'aqeSkewThreshold', 'taskMemoryShare'],
   },
   {
     key: 'cacheData',
@@ -580,6 +604,13 @@ export const GROUPS = [
     more: ['sharedCluster', 'usableMemMb', 'usableCores', 'minAllocMb', 'maxAllocMb', 'maxAllocVcores'],
   },
   {
+    id: 'data',
+    title: 'Data',
+    note: 'Optional',
+    fields: ['dataGb', 'tasksPerCore', 'expansion', 'skew', 'cacheData'],
+    more: ['maxPartitionMb', 'taskSeconds'],
+  },
+  {
     id: 'executors',
     title: 'Executors',
     fields: ['executorCores', 'executorMemMb', 'executorCount', 'dynamicAllocation', 'minExecutors'],
@@ -590,13 +621,6 @@ export const GROUPS = [
     title: 'Application',
     fields: ['language', 'taskKind', 'deployMode', 'driverMemMb', 'driverCores'],
     more: ['kryo'],
-  },
-  {
-    id: 'data',
-    title: 'Data',
-    note: 'Optional',
-    fields: ['dataGb', 'tasksPerCore', 'expansion', 'skew', 'cacheData'],
-    more: ['maxPartitionMb', 'taskSeconds'],
   },
 ];
 
@@ -655,7 +679,7 @@ export function coerce(field, raw) {
   if (!Number.isFinite(n)) return undefined;
   const scale = field.scale ?? 1;
   const clamped = Math.min(field.max * scale, Math.max(field.min * scale, n));
-  return field.integer || scale !== 1 ? Math.round(clamped) : Number(clamped.toFixed(4));
+  return field.integer || scale !== 1 ? Math.round(clamped) : Number(clamped.toFixed(field.decimals ?? 4));
 }
 
 /**
@@ -672,7 +696,15 @@ export function sanitize(raw) {
     const value = coerce(field, raw[field.key]);
     if (value !== undefined) out[field.key] = value;
   }
-  return /** @type {Inputs} */ (/** @type {unknown} */ (out));
+  const inputs = /** @type {Inputs} */ (/** @type {unknown} */ (out));
+  // Some fields take decimals on one platform only. This runs last because it needs the platform.
+  for (const field of FIELDS) {
+    const value = out[field.key];
+    if (field.type === 'number' && field.whole?.(inputs) && typeof value === 'number') {
+      out[field.key] = Math.max(field.min, Math.round(value));
+    }
+  }
+  return inputs;
 }
 
 /**
@@ -750,6 +782,22 @@ export const INPUTS_FOR_PART = {
   rounding: ['minAllocMb'],
   tasks: ['executorCores', 'taskKind', 'dataGb', 'tasksPerCore', 'maxPartitionMb', 'expansion', 'skew'],
 };
+
+/**
+ * The inputs to offer beside the explanation of one part, for the state the page is in.
+ * @param {PartId} part
+ * @param {Inputs} inputs
+ * @returns {InputKey[]}
+ */
+export function inputsForPart(part, inputs) {
+  const keys = INPUTS_FOR_PART[part];
+  // On YARN in client mode this part is the Application Master. Driver memory sizes the driver, which
+  // runs off the workers, so it would change nothing in the box the user clicked.
+  if (part === 'driver' && onYarn(inputs) && inputs.deployMode === 'client') {
+    return keys.filter((key) => key !== 'driverMemMb');
+  }
+  return keys;
+}
 
 /** Settings that are worked out from an input that does not carry their name. */
 /** @type {Record<string, InputKey[]>} */

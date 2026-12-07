@@ -39,6 +39,7 @@
       href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:wght@400;500&family=Google+Sans+Flex:wght@400;500&display=swap"
     />
     <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="autoscale.css" />
     <script type="module" src="js/app.js"></script>
   </head>
   <body>
@@ -53,19 +54,22 @@
       </a>
     </header>
 
+    <div id="lead-root"></div>
+
     <main class="work">
       <h1 class="visually-hidden">Size your Spark executors</h1>
       <div id="failure" class="failure" role="alert" hidden>
         <p>Something went wrong while working this out.</p>
         <button type="button" class="tonal-button" id="failure-reset">Reset to the starting values</button>
       </div>
-      <aside id="form-root" class="panel inputs" aria-label="Inputs" tabindex="-1"></aside>
+      <div id="scrim" class="scrim" aria-hidden="true"></div>
+      <aside id="form-root" class="panel inputs" aria-label="All inputs" tabindex="-1"></aside>
       <div id="stage-root"></div>
       <div id="inspector-root"></div>
     </main>
 
     <nav class="panes" aria-label="Sections">
-      <button type="button" data-pane-button="inputs">Inputs</button>
+      <button type="button" data-pane-button="inputs">All inputs</button>
       <button type="button" data-pane-button="picture">Picture</button>
       <button type="button" data-pane-button="details">Details</button>
     </nav>
@@ -92,6 +96,10 @@
       </header>
       <div class="about-body">
         <h3>The method</h3>
+        <p>
+          The page shows these steps with your own numbers. Click the answer at the top, and the details list how it
+          was worked out.
+        </p>
         <ol class="steps">
           <li>
             <strong>What a node can give.</strong> Use the real limit from your cluster if you have it. Until then the tool
@@ -105,7 +113,8 @@
           </li>
           <li>
             <strong>Room for each executor.</strong> Node memory divided by executors per node. On YARN this is rounded
-            down to a multiple of the container step, because YARN rounds every request up to one.
+            down to a multiple of the container step, because YARN rounds every request up to one. YARN here means the
+            Capacity Scheduler.
           </li>
           <li>
             <strong>The heap.</strong> A container holds the heap, the non-heap overhead (10% of the heap, at least 384
@@ -113,7 +122,8 @@
           </li>
           <li>
             <strong>The driver’s seat.</strong> One node also holds the driver, or on YARN in client mode a small
-            Application Master. That node gets fewer executors.
+            Application Master. That node gets fewer executors. When shrinking every executor a little keeps a seat for
+            one more, the tool does that.
           </li>
           <li>
             <strong>Inside the heap.</strong> Spark sets 300 MB aside, gives 60% of the rest to execution and storage, and

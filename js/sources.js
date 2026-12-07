@@ -8,9 +8,12 @@
  *   'spark'  Apache Spark documentation
  *   'hadoop' Apache Hadoop documentation (YARN behaviour is defined there, not in the Spark docs)
  *   'gcp'    Google Cloud documentation for Managed Service for Apache Spark (formerly Dataproc)
+ *   'k8s'    Kubernetes documentation
  *   'code'   Spark or Hadoop source code, used only where the documentation does not state the formula
  *   'none'   no documentation backs this; the app says so
  */
+
+import { AUTOSCALE_SOURCES } from './autoscale-sources.js';
 
 export const SPARK_VERSION = '4.3.0';
 export const HADOOP_VERSION = '3.4.2';
@@ -22,7 +25,7 @@ const GCP_DOCS = 'https://docs.cloud.google.com/managed-spark/docs/';
 const HADOOP_CODE = `https://github.com/apache/hadoop/blob/rel/release-${HADOOP_VERSION}/`;
 
 /**
- * @typedef {'spark' | 'hadoop' | 'gcp' | 'code' | 'none'} SourceKind
+ * @typedef {'spark' | 'hadoop' | 'gcp' | 'k8s' | 'code' | 'none'} SourceKind
  * @typedef {Object} Source
  * @property {SourceKind} kind
  * @property {string} title  where the text lives, in plain words
@@ -402,7 +405,8 @@ export const SOURCES = {
     kind: 'code',
     title: 'Hadoop source: DefaultResourceCalculator.normalize',
     url: `${HADOOP_CODE}hadoop-yarn-project/hadoop-yarn/hadoop-yarn-common/src/main/java/org/apache/hadoop/yarn/util/resource/DefaultResourceCalculator.java`,
-    quote: 'Math.max(r.getMemorySize(), minimumResource.getMemorySize()),',
+    quote:
+      'roundUp( Math.max(r.getMemorySize(), minimumResource.getMemorySize()), stepFactor.getMemorySize()),',
   },
   overheadFormula: {
     kind: 'code',
@@ -522,6 +526,175 @@ export const SOURCES = {
     quote:
       'The documentation says to set "a large enough" starting number and gives no formula. This tool uses one partition per 64 MB of input, the advisory partition size, as that number.',
   },
+  fileSplitParallelism: {
+    kind: 'code',
+    title: 'Spark source: SparkSession.leafNodeDefaultParallelism',
+    url: `${SPARK_CODE}sql/core/src/main/scala/org/apache/spark/sql/classic/SparkSession.scala`,
+    quote: '.getOrElse(sparkContext.defaultParallelism)',
+  },
+  defaultParallelismConf: {
+    kind: 'code',
+    title: 'Spark source: CoarseGrainedSchedulerBackend.defaultParallelism',
+    url: `${SPARK_CODE}core/src/main/scala/org/apache/spark/scheduler/cluster/CoarseGrainedSchedulerBackend.scala`,
+    quote: 'conf.getInt(config.DEFAULT_PARALLELISM.key, math.max(totalCoreCount.get(), 2))',
+  },
+  k8sOverheadDriverStep: {
+    kind: 'code',
+    title: 'Spark source: BasicDriverFeatureStep (Kubernetes)',
+    url: `${SPARK_CODE}resource-managers/kubernetes/core/src/main/scala/org/apache/spark/deploy/k8s/features/BasicDriverFeatureStep.scala`,
+    quote: 'propagated to executors and used if the executor overhead factor is not set explicitly.',
+  },
+  k8sOverheadExecutorStep: {
+    kind: 'code',
+    title: 'Spark source: BasicExecutorFeatureStep (Kubernetes)',
+    url: `${SPARK_CODE}resource-managers/kubernetes/core/src/main/scala/org/apache/spark/deploy/k8s/features/BasicExecutorFeatureStep.scala`,
+    quote: 'kubernetesConf.get(MEMORY_OVERHEAD_FACTOR)',
+  },
+  k8sAllocatable: {
+    kind: 'k8s',
+    title: 'Kubernetes: Reserve Compute Resources for System Daemons',
+    url: 'https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/',
+    quote: 'is defined as the amount of compute resources that are available for pods.',
+  },
+  sqlCacheStorageLevel: {
+    kind: 'spark',
+    title: 'Configuration: spark.sql.defaultCacheStorageLevel',
+    url: `${SPARK_DOCS}configuration.html#runtime-sql-configuration`,
+    quote: 'The default storage level of dataset.cache(), catalog.cacheTable() and sql query CACHE TABLE t.',
+  },
+  sqlCacheColumnar: {
+    kind: 'spark',
+    title: 'SQL Performance Tuning: Caching Data',
+    url: `${SPARK_DOCS}sql-performance-tuning.html#caching-data`,
+    quote: 'will automatically tune compression to minimize memory usage and GC pressure',
+  },
+  aqeSkewFactor: {
+    kind: 'spark',
+    title: 'Configuration: spark.sql.adaptive.skewJoin.skewedPartitionFactor',
+    url: `${SPARK_DOCS}configuration.html#runtime-sql-configuration`,
+    quote:
+      'A partition is considered as skewed if its size is larger than this factor multiplying the median partition size and also larger than',
+  },
+  aqeSkewThreshold: {
+    kind: 'spark',
+    title: 'Configuration: spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes',
+    url: `${SPARK_DOCS}configuration.html#runtime-sql-configuration`,
+    quote:
+      'A partition is considered as skewed if its size in bytes is larger than this threshold and also larger than',
+  },
+  yarnStepIsMinimum: {
+    kind: 'code',
+    title: 'Hadoop source: AbstractYarnScheduler.getNormalizedResource',
+    url: `${HADOOP_CODE}hadoop-yarn-project/hadoop-yarn/hadoop-yarn-server/hadoop-yarn-server-resourcemanager/src/main/java/org/apache/hadoop/yarn/server/resourcemanager/scheduler/AbstractYarnScheduler.java`,
+    quote: 'getMinimumResourceCapability(), maxResourceCapability, getMinimumResourceCapability());',
+  },
+  yarnDefaultScheduler: {
+    kind: 'hadoop',
+    title: 'yarn-default.xml: yarn.resourcemanager.scheduler.class',
+    url: `${HADOOP_DOCS}hadoop-yarn/hadoop-yarn-common/yarn-default.xml`,
+    quote: 'org.apache.hadoop.yarn.server.resourcemanager.scheduler.capacity.CapacityScheduler',
+  },
+  fairSchedulerIncrement: {
+    kind: 'hadoop',
+    title: 'Fair Scheduler: yarn.resource-types.memory-mb.increment-allocation',
+    url: `${HADOOP_DOCS}hadoop-yarn/hadoop-yarn-site/FairScheduler.html`,
+    quote: 'The fairscheduler grants memory in increments of this value.',
+  },
+  yarnNodeMemoryUnset: {
+    kind: 'hadoop',
+    title: 'yarn-default.xml: yarn.nodemanager.resource.memory-mb',
+    url: `${HADOOP_DOCS}hadoop-yarn/hadoop-yarn-common/yarn-default.xml`,
+    quote: 'In other cases, the default is 8192MB.',
+  },
+  yarnPmemCheck: {
+    kind: 'hadoop',
+    title: 'yarn-default.xml: yarn.nodemanager.pmem-check-enabled',
+    url: `${HADOOP_DOCS}hadoop-yarn/hadoop-yarn-common/yarn-default.xml`,
+    quote: 'Whether physical memory limits will be enforced for containers.',
+  },
+  yarnUserLimitFactor: {
+    kind: 'hadoop',
+    title: 'Capacity Scheduler: user-limit-factor',
+    url: `${HADOOP_DOCS}hadoop-yarn/hadoop-yarn-site/CapacityScheduler.html`,
+    quote: 'User limit factor provides a way to control the max amount of resources that a single user can consume.',
+  },
+  yarnQueueMaxCapacity: {
+    kind: 'hadoop',
+    title: 'Capacity Scheduler: maximum-capacity',
+    url: `${HADOOP_DOCS}hadoop-yarn/hadoop-yarn-site/CapacityScheduler.html`,
+    quote: 'This limits the elasticity for applications in the queue.',
+  },
+  yarnCalculatorScope: {
+    kind: 'hadoop',
+    title: 'Capacity Scheduler: yarn.scheduler.capacity.resource-calculator',
+    url: `${HADOOP_DOCS}hadoop-yarn/hadoop-yarn-site/CapacityScheduler.html`,
+    quote: 'The ResourceCalculator implementation to be used to compare Resources in the scheduler.',
+  },
+  yarnQueue: {
+    kind: 'spark',
+    title: 'Running on YARN: spark.yarn.queue',
+    url: `${SPARK_DOCS}running-on-yarn.html#spark-properties`,
+    quote: 'The name of the YARN queue to which the application is submitted.',
+  },
+  amCores: {
+    kind: 'spark',
+    title: 'Running on YARN: spark.yarn.am.cores',
+    url: `${SPARK_DOCS}running-on-yarn.html#spark-properties`,
+    quote: 'Number of cores to use for the YARN Application Master in client mode.',
+  },
+  gcpAutoscaleLargest: {
+    kind: 'gcp',
+    title: 'Spark job tuning tips: Configuring partitions',
+    url: `${GCP_DOCS}support/spark-job-tuning`,
+    quote: 'set these numbers to be 3x the total number of cores of your largest cluster',
+  },
+  reduceTaskOom: {
+    kind: 'spark',
+    title: 'Tuning: Memory Usage of Reduce Tasks',
+    url: `${SPARK_DOCS}tuning.html#memory-usage-of-reduce-tasks`,
+    quote: 'because the working set of one of your tasks, such as one of the reduce tasks in groupByKey, was too large',
+  },
+  k8sMemoryLimit: {
+    kind: 'spark',
+    title: 'Running on Kubernetes: Container spec',
+    url: `${SPARK_DOCS}running-on-kubernetes.html#container-spec`,
+    quote:
+      'The memory request and limit are set by summing the values of spark.{driver,executor}.memory and spark.{driver,executor}.memoryOverhead.',
+  },
+  k8sLimitKill: {
+    kind: 'k8s',
+    title: 'Kubernetes: Resource Management for Pods and Containers',
+    url: 'https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/',
+    quote:
+      'memory limits are enforced by the kernel with out of memory (OOM) kills. When a container uses more than its memory limit, the kernel may terminate it.',
+  },
+  memoryFractionLower: {
+    kind: 'spark',
+    title: 'Configuration: spark.memory.fraction',
+    url: `${SPARK_DOCS}configuration.html#memory-management`,
+    quote: 'The lower this is, the more frequently spills and cached data eviction occur.',
+  },
+  storageFractionHigher: {
+    kind: 'spark',
+    title: 'Configuration: spark.memory.storageFraction',
+    url: `${SPARK_DOCS}configuration.html#memory-management`,
+    quote:
+      'The higher this is, the less working memory may be available to execution and tasks may spill to disk more often.',
+  },
+  dynamicAllocationCached: {
+    kind: 'spark',
+    title: 'Job Scheduling: Graceful Decommission of Executors',
+    url: `${SPARK_DOCS}job-scheduling.html#graceful-decommission-of-executors`,
+    quote: 'To mitigate this, by default executors containing cached data are never removed.',
+  },
+  driverMaxResultSize: {
+    kind: 'spark',
+    title: 'Configuration: spark.driver.maxResultSize',
+    url: `${SPARK_DOCS}configuration.html#application-properties`,
+    quote: 'Limit of total size of serialized results of all partitions for each Spark action (e.g. collect) in bytes.',
+  },
+  // The autoscaling simulator keeps its citations in its own file.
+  ...AUTOSCALE_SOURCES,
 };
 
 /** @typedef {keyof typeof SOURCES} SourceId */
