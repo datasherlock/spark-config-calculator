@@ -2,7 +2,8 @@
 
 Size Apache Spark executors for YARN, Google Cloud Managed Service for Apache Spark (formerly Dataproc), and Kubernetes. Describe your cluster and job in one sentence, and the page calculates executor cores, heap, container size, and count, with the arithmetic and the exact line of documentation behind every number.
 
-**Live app:** <https://datasherlock.github.io/spark-config-calculator/>
+**Live app:** <https://datasherlock.github.io/spark-config-calculator/>  
+**Standalone Google Cloud Autoscaling Simulator:** <https://datasherlock.github.io/spark-config-calculator/autoscale.html>
 
 Checked against Apache Spark 4.3.0, Apache Hadoop 3.4.2 (YARN), Kubernetes, and Google Cloud Managed Service for Apache Spark documentation (144 verbatim quotes verified automatically by `npm run verify-sources`, plus 11 explicit notes where the documentation is silent).
 
@@ -46,7 +47,7 @@ The page fits on one screen: your cluster and job as one editable sentence acros
 - **Undo, redo, compare.** Undo and redo any change (`Ctrl+Z` / `Cmd+Z`, `Ctrl+Shift+Z` / `Cmd+Shift+Z`). Save up to four scenarios, view live deltas against a baseline, or compare them side by side.
 - **Copy and run.** Generates copy-ready `spark-submit`, `spark-defaults.conf`, `gcloud` job/cluster commands, and YARN XML cluster settings. Active warnings and one-click fixes appear above the code, and copied commands carry warnings as comment lines.
 - **Paste and audit an existing config.** Click **Paste config** to drop in an existing `spark-submit` command, `gcloud dataproc jobs submit` command, `spark-defaults.conf`, Airflow/Python/JSON dictionary, or Spark-on-Kubernetes YAML snippet. The parser maps recognized flags into the calculator, flags config-level anti-patterns with doc quotes (such as dynamic allocation without shuffle tracking or external shuffle service), and lists any unmodeled keys instead of silently dropping them.
-- **Steps through autoscaling on Google Cloud.** The Autoscaling button opens an interactive simulator that applies a Google Cloud autoscaling policy one cooldown evaluation at a time, with the exact arithmetic and documentation quote behind each step. Times are lower bounds, not run-time forecasts.
+- **Steps through autoscaling on Google Cloud.** The Autoscaling button opens an interactive simulator modal that applies a Google Cloud autoscaling policy one cooldown evaluation at a time, with the exact arithmetic and documentation quote behind each step (plus an **Open full page** link to the standalone [autoscale.html](https://datasherlock.github.io/spark-config-calculator/autoscale.html) page built from the same component). Times are lower bounds, not run-time forecasts.
 - **Share.** The URL hash always reopens the exact setup, and the browser tab title carries the answer. **Copy link** copies a clean canonical URL; **Copy summary** (in the menu beside it) copies three lines for chat or tickets: cluster, plan with warnings, and link.
 
 ## Run locally
@@ -83,7 +84,7 @@ If self-hosting, replace the origin with your own host.
 ## Verify
 
 ```bash
-npm test                 # node --test: 172 unit tests across 6 files (maths, checks, commands, config import, undo, share links, summaries, autoscaling)
+npm test                 # node --test: 174 unit tests across 6 files (maths, checks, commands, config import, undo, share links, summaries, autoscaling)
 npm run typecheck        # TypeScript checks all JSDoc types across js/ (downloads typescript on first run)
 npm run verify-sources   # fetches every cited documentation page and verifies all 144 quotes and #anchors
 ```
@@ -94,7 +95,7 @@ Run `npm run verify-sources` after changing `SPARK_VERSION` or `HADOOP_VERSION` 
 
 | File | Purpose |
 | --- | --- |
-| `index.html` | Page shell, SEO/social metadata, credits footer, and the "How it works" dialog. |
+| `index.html`, `autoscale.html` | Main calculator page shell and standalone Google Cloud Autoscaling Simulator page shell (sharing the same engine, styles, and UI workbench). |
 | `styles.css`, `autoscale.css` | Light and dark theme tokens, single-screen layout, diagram styles, and autoscaling dialog styles. |
 | `js/engine.js` | Sizing maths for YARN, Google Cloud, and Kubernetes. Pure functions, no DOM access. |
 | `js/sources.js` | Every quote and link the app cites (Spark 4.3.0, Hadoop 3.4.2, Kubernetes, Google Cloud, source code, and explicit "not in the docs" notes). |
@@ -113,13 +114,13 @@ Run `npm run verify-sources` after changing `SPARK_VERSION` or `HADOOP_VERSION` 
 | `js/summary.js` | Sentence parts, five-step worked answer, status line, tab title, and three-line share summary. Pure. |
 | `js/examples.js` | The three one-click example jobs. Pure. |
 | `js/autoscale.js`, `js/autoscale-sources.js` | Google Cloud autoscaling simulator maths and 42 verified documentation citations. Pure. |
-| `js/autoscale-view.js` | Autoscaling simulator dialog, timeline chart, and step-by-step arithmetic. |
+| `js/autoscale-view.js`, `js/autoscale-page.js` | Shared autoscaling workbench UI (used by both the modal dialog and `autoscale.html`), timeline chart, step-by-step arithmetic, and standalone URL hash wiring. |
 | `js/glossary.js`, `js/glossary-view.js`, `js/terms-link.js` | 23 plain-English Spark terms, inline term links, and interactive term cards with mini diagrams. |
 | `js/form.js`, `js/inspector.js`, `js/toolbar.js`, `js/scenarios.js`, `js/commands.js`, `js/compare.js`, `js/sources-view.js` | Input drawer, details and checks panel, top toolbar, scenarios menu, commands dialog, side-by-side compare, and source popovers. |
 | `js/model.js` | Shared view-model and action type definitions checked by TypeScript JSDoc. |
 | `js/app.js` | Wires state, views, keyboard shortcuts, theme switching, URL hash sync, and error handling. |
 | `assets/` | SVG and PNG favicons, Apple touch icon, social preview card (`og-image.png`), and README preview screenshots. |
-| `tests/` | 172 unit tests across 6 files (`engine.test.js`, `explain.test.js`, `app-logic.test.js`, `autoscale.test.js`, `summary.test.js`, `import.test.js`) for everything that runs without a browser. |
+| `tests/` | 174 unit tests across 6 files (`engine.test.js`, `explain.test.js`, `app-logic.test.js`, `autoscale.test.js`, `summary.test.js`, `import.test.js`) for everything that runs without a browser. |
 | `tools/verify-sources.mjs` | Live documentation quote and anchor verification script. |
 
 ## Limits

@@ -10,6 +10,7 @@ import {
   LEFT_OUT,
   POLICY_FIELDS,
   applyPolicyOverride,
+  buildAutoscaleHash,
   describeStep,
   fromPlan,
   parsePolicyInput,
@@ -21,10 +22,12 @@ import {
 import { AUTOSCALE_SOURCES } from './autoscale-sources.js';
 import { h, icon, reducedMotion } from './dom.js';
 import { int, plural, size, trim } from './format.js';
+import { encodeInputs } from './store.js';
 
 /**
  * @typedef {import('./model.js').Model} Model
  * @typedef {import('./model.js').Actions} Actions
+ * @typedef {import('./engine.js').Inputs} Inputs
  * @typedef {import('./autoscale.js').Policy} Policy
  * @typedef {import('./autoscale.js').PolicyKey} PolicyKey
  * @typedef {import('./autoscale.js').PolicyField} PolicyField
@@ -32,6 +35,13 @@ import { int, plural, size, trim } from './format.js';
  * @typedef {import('./autoscale.js').Step} Step
  * @typedef {import('./autoscale-sources.js').AutoscaleSourceId} AutoscaleSourceId
  * @typedef {{ title: string, text: string, sources: AutoscaleSourceId[] }} Info
+ * @typedef {NonNullable<ReturnType<typeof fromPlan>>} AutoscalePlan
+ * @typedef {{
+ *   mode: 'modal' | 'page',
+ *   onCloseModal?: () => void,
+ *   clusterEditor?: HTMLElement | null,
+ *   onPolicyChange?: (overrides: Partial<Record<PolicyKey, number>>, defaults: Policy) => void,
+ * }} WorkbenchOptions
  */
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -153,14 +163,15 @@ function createInfo() {
 const fieldText = (value) => trim(value, 3);
 
 /**
- * @param {Actions} actions
- * @returns {{ el: HTMLDialogElement, open: () => void, update: (model: Model) => void }}
+ * Shared autoscaling workbench UI used by both the modal dialog (index.html) and the
+ * standalone page (autoscale.html) with zero duplicated math or chart rendering.
+ * @param {WorkbenchOptions} options
  */
-export function createAutoscale(actions) {
-  void actions;
+export function createAutoscaleWorkbench(options) {
+  const isPage = options.mode === 'page';
   const info = createInfo();
 
-  /** @type {ReturnType<typeof fromPlan>} */
+  /** @type {AutoscalePlan | null} */
   let plan = null;
   /** What the user changed. Everything else follows the plan. */
   /** @type {Partial<Record<PolicyKey, number>>} */
@@ -194,15 +205,25 @@ export function createAutoscale(actions) {
     h(
       'header',
       { class: 'as-group-head' },
-      h('h3', { id: 'as-plan-title', text: 'From your plan' }),
+      h('h3', { id: 'as-plan-title', text: isPage ? 'Worker and executor' : 'From your plan' }),
       infoButton('Where these numbers come from', () => ({
-        title: 'From your plan',
-        text: 'The simulator starts from the worker and the executor of the plan on the main screen. Sizes are what YARN can hand out, not the whole machine. Change them on the main screen.',
+        title: isPage ? 'Worker and executor' : 'From your plan',
+        text: isPage
+          ? 'The simulator computes YARN-usable worker memory and executor size using the same engine as the Spark Config Calculator. Sizes are what YARN can hand out, not the whole VM.'
+          : 'The simulator starts from the worker and the executor of the plan on the main screen. Sizes are what YARN can hand out, not the whole machine. Change them on the main screen.',
         sources: planSources,
       })),
     ),
+    isPage ? (options.clusterEditor ?? null) : null,
     planFacts,
-    h('button', { type: 'button', class: 'as-link as-change', text: 'Change these on the main screen', onclick: () => el.close() }),
+    isPage
+      ? null
+      : h('button', {
+          type: 'button',
+          class: 'as-link as-change',
+          text: 'Change these on the main screen',
+          onclick: () => options.onCloseModal?.(),
+        }),
   );
 
   /** @type {Map<PolicyKey, { field: PolicyField, input: HTMLInputElement, row: HTMLElement }>} */
@@ -224,6 +245,7 @@ export function createAutoscale(actions) {
       if (!plan) return;
       overrides = applyPolicyOverride(overrides, plan.defaults, field.key, value);
       render();
+      options.onPolicyChange?.(overrides, plan.defaults);
     };
     const note = h('p', { class: 'as-row-note', id: `${id}-note`, hidden: true, role: 'status' });
     input.setAttribute('aria-describedby', `${id}-note`);
@@ -287,12 +309,18 @@ export function createAutoscale(actions) {
     ),
   );
 
-  const reset = h('button', { type: 'button', class: 'text-button as-reset' }, icon('reset'), h('span', { text: 'Reset to the plan' }));
+  const reset = h(
+    'button',
+    { type: 'button', class: 'text-button as-reset' },
+    icon('reset'),
+    h('span', { text: isPage ? 'Reset policy' : 'Reset to the plan' }),
+  );
   reset.addEventListener('click', () => {
     overrides = {};
     selected = 0;
     render();
     for (const key of controls.keys()) syncField(key, true);
+    if (plan) options.onPolicyChange?.(overrides, plan.defaults);
   });
 
   const inputs = h('div', { class: 'as-inputs' }, planBlock, ...groups, reset);
@@ -340,27 +368,7 @@ export function createAutoscale(actions) {
 
   const result = h('div', { class: 'as-result' }, summary, figure, stepBox, leftOut);
 
-  const el = h(
-    'dialog',
-    { class: 'dialog autoscale-dialog', 'aria-labelledby': 'autoscale-title', 'data-native-undo': true },
-    h(
-      'header',
-      { class: 'dialog-head' },
-      h(
-        'div',
-        { class: 'as-head-text' },
-        h('h2', { id: 'autoscale-title', text: 'Autoscaling, step by step' }),
-        h('p', { class: 'as-head-note', text: 'How a policy grows this cluster when the job asks for executors, and shrinks it when the job ends.' }),
-      ),
-      h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Close', onclick: () => el.close() }, icon('close')),
-    ),
-    h('div', { class: 'as-body' }, inputs, result),
-    info.el,
-  );
-  el.addEventListener('click', (event) => {
-    if (event.target === el) el.close();
-  });
-  el.addEventListener('close', () => info.hide());
+  const body = h('div', { class: 'as-body' }, inputs, result);
 
   /** @returns {Policy | null} */
   function policy() {
@@ -672,22 +680,138 @@ export function createAutoscale(actions) {
   }
 
   return {
+    body,
+    infoEl: info.el,
+    /**
+     * @param {AutoscalePlan | null} nextPlan
+     * @param {Inputs | null} [_nextInputs]
+     */
+    setPlan(nextPlan, _nextInputs = null) {
+      plan = nextPlan;
+    },
+    /** @param {Partial<Record<PolicyKey, number>>} next */
+    setOverrides(next) {
+      overrides = { ...next };
+      selected = 0;
+    },
+    getOverrides() {
+      return { ...overrides };
+    },
+    getPolicy() {
+      return policy();
+    },
+    resetSelection() {
+      selected = 0;
+    },
+    syncAll() {
+      for (const key of controls.keys()) syncField(key, true);
+    },
+    render,
+    focusChart() {
+      /** @type {HTMLElement | undefined} */ (chartButtons.children[selected])?.focus();
+    },
+    hideInfo() {
+      info.hide();
+    },
+  };
+}
+
+/**
+ * Modal dialog wrapper used inside index.html. Shares 100% of the workbench UI with autoscale.html
+ * and includes an "Open full page" link carrying the current plan and policy overrides.
+ * @param {Actions} actions
+ * @returns {{ el: HTMLDialogElement, open: () => void, update: (model: Model) => void }}
+ */
+export function createAutoscale(actions) {
+  void actions;
+  /** @type {AutoscalePlan | null} */
+  let currentPlan = null;
+  /** @type {Inputs | null} */
+  let currentInputs = null;
+
+  const openPageLink = /** @type {HTMLAnchorElement} */ (
+    h(
+      'a',
+      {
+        class: 'text-button as-open-page',
+        href: 'autoscale.html',
+        target: '_blank',
+        rel: 'noopener',
+        title: 'Open this autoscaling scenario in its own standalone page',
+        'aria-label': 'Open full page',
+      },
+      h('span', { text: 'Open full page' }),
+      icon('open'),
+    )
+  );
+
+  function syncOpenPageHref() {
+    if (!currentPlan || !currentInputs) {
+      openPageLink.href = 'autoscale.html';
+      return;
+    }
+    const hash = buildAutoscaleHash(encodeInputs(currentInputs), workbench.getOverrides(), currentPlan.defaults);
+    openPageLink.href = hash ? `autoscale.html#${hash}` : 'autoscale.html';
+  }
+
+  /** @type {HTMLDialogElement} */
+  let el;
+  const workbench = createAutoscaleWorkbench({
+    mode: 'modal',
+    onCloseModal: () => el.close(),
+    onPolicyChange: syncOpenPageHref,
+  });
+
+  el = /** @type {HTMLDialogElement} */ (
+    h(
+      'dialog',
+      { class: 'dialog autoscale-dialog', 'aria-labelledby': 'autoscale-title', 'data-native-undo': true },
+      h(
+        'header',
+        { class: 'dialog-head' },
+        h(
+          'div',
+          { class: 'as-head-text' },
+          h('h2', { id: 'autoscale-title', text: 'Autoscaling, step by step' }),
+          h('p', { class: 'as-head-note', text: 'How a policy grows this cluster when the job asks for executors, and shrinks it when the job ends.' }),
+        ),
+        h(
+          'div',
+          { class: 'as-head-actions' },
+          openPageLink,
+          h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Close', onclick: () => el.close() }, icon('close')),
+        ),
+      ),
+      workbench.body,
+      workbench.infoEl,
+    )
+  );
+  el.addEventListener('click', (event) => {
+    if (event.target === el) el.close();
+  });
+  el.addEventListener('close', () => workbench.hideInfo());
+
+  return {
     el,
     open() {
-      if (!plan) return;
-      selected = 0;
+      if (!currentPlan) return;
+      workbench.resetSelection();
+      syncOpenPageHref();
       el.showModal();
-      render();
-      for (const key of controls.keys()) syncField(key, true);
+      workbench.render();
+      workbench.syncAll();
       // Start on the chart, so Left and Right step through the evaluations at once.
-      /** @type {HTMLElement | undefined} */ (chartButtons.children[selected])?.focus();
+      workbench.focusChart();
     },
     update(model) {
       const usable = model.now.inputs.manager === 'gcp' ? fromPlan(model.now.result) : null;
-      plan = usable;
+      currentPlan = usable;
+      currentInputs = model.now.inputs;
+      workbench.setPlan(usable, model.now.inputs);
+      syncOpenPageHref();
       if (!el.open) return;
       if (!usable) el.close();
-      else render();
+      else workbench.render();
     },
   };
 }

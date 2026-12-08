@@ -461,3 +461,160 @@
     margin-top: 4px;
   }
 }
+
+/* ---------- Modal header "Open full page" link ---------- */
+
+.as-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.as-open-page {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  text-decoration: none;
+}
+.as-open-page .icon {
+  width: 15px;
+  height: 15px;
+}
+
+/* ---------- Standalone page (autoscale.html) ---------- */
+
+body.as-page {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.as-page-intro {
+  flex: none;
+  width: min(1240px, 100%);
+  margin: 0 auto;
+  padding: 10px 24px 8px;
+}
+.as-page-intro h1 {
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--text);
+}
+.as-page-main {
+  flex: 1;
+  min-height: 0;
+  width: min(1240px, 100%);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 4px;
+}
+.as-page-main .as-body {
+  padding: 6px 24px 14px;
+}
+.as-nav-calc {
+  text-decoration: none;
+}
+
+/* Compact inline worker/executor controls inside "Worker and executor" on autoscale.html */
+.as-cluster-controls {
+  display: grid;
+  gap: 7px;
+  margin: 6px 0 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.as-inline-field {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.as-inline-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+.as-select {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.as-select:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.as-inline-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding-top: 2px;
+}
+.as-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.as-check input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.as-cluster-controls .as-change {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  text-decoration: none;
+}
+.as-cluster-controls .as-change .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.is-embed body.as-page,
+:root.is-embed body.as-page {
+  height: 100dvh;
+}
+:root.is-embed .as-page-intro {
+  padding-top: 8px;
+}
+
+@media (max-width: 860px) {
+  body.as-page {
+    height: auto;
+    min-height: 100dvh;
+    overflow: auto;
+  }
+  .as-page-intro {
+    padding: 10px 16px 6px;
+  }
+  .as-page-main .as-body {
+    padding: 6px 16px 20px;
+  }
+  .as-open-page span {
+    display: none;
+  }
+}
+
+@media (max-height: 800px) and (min-width: 861px) {
+  .as-page-intro {
+    padding: 6px 24px 4px;
+  }
+  .as-page-intro h1 {
+    font-size: 16px;
+  }
+  .as-page-main .as-body {
+    padding: 4px 24px 10px;
+  }
+}

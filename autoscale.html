@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Managed Spark Autoscaling Simulator: Google Cloud Dataproc</title>
+    <meta
+      name="description"
+      content="Step through Google Cloud Managed Spark (Dataproc) autoscaling policy formulas: YARN pending-memory estimates, scaleUpFactor/scaleDownFactor rounding, cooldowns, and worker bounds."
+    />
+    <link rel="canonical" href="https://datasherlock.github.io/spark-config-calculator/autoscale.html" />
+
+    <!-- Open Graph -->
+    <meta property="og:site_name" content="Spark Config Calculator" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:url" content="https://datasherlock.github.io/spark-config-calculator/autoscale.html" />
+    <meta property="og:title" content="Google Cloud Managed Spark Autoscaling Simulator" />
+    <meta
+      property="og:description"
+      content="Step through how a Google Cloud Managed Spark (Dataproc) autoscaling policy grows and shrinks a cluster, evaluation by evaluation, backed by official documentation."
+    />
+    <meta property="og:image" content="https://datasherlock.github.io/spark-config-calculator/assets/og-image.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Google Cloud Managed Spark Autoscaling Simulator showing step-by-step worker scaling and verified documentation citations."
+    />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Google Cloud Managed Spark Autoscaling Simulator" />
+    <meta
+      name="twitter:description"
+      content="Step through Google Cloud Managed Spark (Dataproc) autoscaling formulas, cooldowns, and worker bounds with official doc citations."
+    />
+    <meta name="twitter:image" content="https://datasherlock.github.io/spark-config-calculator/assets/og-image.png" />
+    <meta
+      name="twitter:image:alt"
+      content="Google Cloud Managed Spark Autoscaling Simulator showing step-by-step worker scaling and verified documentation citations."
+    />
+
+    <!-- Theme & Icons -->
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f4f6f9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0c0e12" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="assets/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" sizes="180x180" />
+    <link rel="manifest" href="site.webmanifest" />
+
+    <script>
+      (function () {
+        var theme = null;
+        try {
+          theme = localStorage.getItem('spark-calc.theme');
+        } catch (e) {}
+        if (theme !== 'light' && theme !== 'dark') {
+          theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:wght@400;500&family=Google+Sans+Flex:wght@400;500&display=swap"
+    />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="autoscale.css" />
+    <script type="module" src="js/autoscale-page.js"></script>
+  </head>
+  <body class="as-page">
+    <a class="skip-link" href="#as-page-root">Skip to autoscaling simulator</a>
+
+    <header class="bar" id="bar">
+      <a class="brand" href="autoscale.html">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="3" y="3" width="15" height="11.5" rx="2.75" />
+          <rect x="20.5" y="3" width="8.5" height="11.5" rx="2.75" opacity="0.58" />
+          <rect x="3" y="17" width="8.5" height="12" rx="2.75" opacity="0.44" />
+          <rect x="14" y="17" width="15" height="12" rx="2.75" opacity="0.86" />
+        </svg>
+        <span>Managed Spark Autoscaling Simulator</span>
+      </a>
+    </header>
+
+    <section class="as-page-intro" aria-labelledby="as-page-title">
+      <h1 id="as-page-title">Autoscaling, step by step</h1>
+      <p class="as-head-note">
+        How a Google Cloud Managed Spark (Dataproc) autoscaling policy grows a cluster when a job asks for executors, and shrinks it when the job ends.
+      </p>
+    </section>
+
+    <main id="as-page-root" class="as-page-main" tabindex="-1"></main>
+
+    <footer class="foot" aria-label="Credits and notes">
+      <span class="foot-credit">
+        Built by <a href="https://www.jeromerajan.com" target="_blank" rel="noopener">Jerome Rajan</a>
+        <span class="foot-sep" aria-hidden="true">·</span>
+        <a href="https://github.com/datasherlock/spark-config-calculator" target="_blank" rel="noopener">GitHub</a>
+      </span>
+      <span class="foot-note">Checked against Google Cloud Managed Spark autoscaling docs</span>
+      <span class="foot-note">Times are lower bounds ("no sooner than")</span>
+      <span class="foot-note">Not affiliated with the Apache Software Foundation</span>
+    </footer>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" popover="manual" hidden></div>
+  </body>
+</html>

@@ -907,3 +907,73 @@ export function summarise(simulation, policy) {
   }
   return lines;
 }
+
+/**
+ * Compact URL hash keys for autoscaling policy overrides. Prefixed with `as_` so they never
+ * collide with the main calculator's short field codes in fields.js.
+ * @type {Readonly<Record<PolicyKey, string>>}
+ */
+export const POLICY_HASH_CODES = Object.freeze({
+  executors: 'as_ex',
+  primaryWorkers: 'as_pw',
+  secondaryMin: 'as_smin',
+  secondaryMax: 'as_smax',
+  scaleUpFactor: 'as_uf',
+  scaleDownFactor: 'as_df',
+  scaleUpMinWorkerFraction: 'as_uv',
+  scaleDownMinWorkerFraction: 'as_dv',
+  cooldownMin: 'as_cd',
+  joinMin: 'as_jn',
+});
+
+/**
+ * Encodes only policy values that differ from the plan defaults.
+ * @param {Partial<Record<PolicyKey, number>>} overrides
+ * @param {Policy} defaults
+ * @returns {URLSearchParams}
+ */
+export function encodePolicyParams(overrides, defaults) {
+  const effective = sanitisePolicy(overrides, defaults);
+  const params = new URLSearchParams();
+  for (const field of POLICY_FIELDS) {
+    const value = effective[field.key];
+    if (Math.abs(value - defaults[field.key]) <= EPS) continue;
+    params.set(POLICY_HASH_CODES[field.key], String(value));
+  }
+  return params;
+}
+
+/**
+ * Decodes `as_*` policy overrides from a URL hash or query string.
+ * @param {string} text
+ * @returns {Partial<Record<PolicyKey, number>>}
+ */
+export function decodePolicyParams(text) {
+  const params = new URLSearchParams(text.replace(/^#/, ''));
+  /** @type {Partial<Record<PolicyKey, number>>} */
+  const out = {};
+  for (const field of POLICY_FIELDS) {
+    const raw = params.get(POLICY_HASH_CODES[field.key]);
+    if (raw === null) continue;
+    const parsed = parsePolicyInput(raw, field);
+    if (Number.isFinite(parsed)) out[field.key] = parsed;
+  }
+  return out;
+}
+
+/**
+ * Combines main-calculator query params (with redundant `m=gcp` stripped for standalone links)
+ * and autoscaling policy overrides into one hash string (without a leading `#`).
+ * @param {string} planQuery  what store.encodeInputs(inputs) returned
+ * @param {Partial<Record<PolicyKey, number>>} overrides
+ * @param {Policy} defaults
+ * @returns {string}
+ */
+export function buildAutoscaleHash(planQuery, overrides, defaults) {
+  const params = new URLSearchParams(planQuery.replace(/^#/, ''));
+  if (params.get('m') === 'gcp') params.delete('m');
+  for (const [key, value] of encodePolicyParams(overrides, defaults)) {
+    params.set(key, value);
+  }
+  return params.toString();
+}

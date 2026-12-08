@@ -4,9 +4,13 @@ import assert from 'node:assert/strict';
 import {
   LIMITS,
   POLICY_FIELDS,
+  POLICY_HASH_CODES,
   applyPolicyOverride,
+  buildAutoscaleHash,
   decide,
+  decodePolicyParams,
   describeStep,
+  encodePolicyParams,
   fromPlan,
   parsePolicyInput,
   readingsFor,
@@ -19,7 +23,7 @@ import {
 } from '../js/autoscale.js';
 import { AUTOSCALE_SOURCES } from '../js/autoscale-sources.js';
 import { DEFAULT_INPUTS, calculate } from '../js/engine.js';
-import { switchPlatform } from '../js/fields.js';
+import { FIELDS, switchPlatform } from '../js/fields.js';
 
 /**
  * @typedef {import('../js/autoscale.js').Job} Job
@@ -579,4 +583,29 @@ test('applyPolicyOverride clamps stored secondaryMin when secondaryMax drops so 
   assert.equal('secondaryMin' in overrides, false);
   overrides = applyPolicyOverride(overrides, POLICY, 'secondaryMax', 8);
   assert.deepEqual(overrides, {});
+});
+
+test('POLICY_HASH_CODES never collide with main calculator field codes', () => {
+  const fieldCodes = new Set(FIELDS.map((f) => f.code));
+  const policyCodes = Object.values(POLICY_HASH_CODES);
+  assert.equal(new Set(policyCodes).size, policyCodes.length);
+  for (const code of policyCodes) {
+    assert.equal(fieldCodes.has(code), false, `code ${code} collides with FIELDS`);
+  }
+});
+
+test('encodePolicyParams, decodePolicyParams, and buildAutoscaleHash round-trip cleanly', () => {
+  assert.equal(encodePolicyParams({}, POLICY).toString(), '');
+  assert.equal(buildAutoscaleHash('m=gcp', {}, POLICY), '');
+
+  const hash = buildAutoscaleHash('m=gcp&w=16&nc=32&nm=128', { scaleUpFactor: 0.5, secondaryMax: 24, cooldownMin: 4 }, POLICY);
+  assert.equal(hash.includes('m=gcp'), false, 'redundant m=gcp is stripped on standalone links');
+  assert.equal(hash.includes('w=16'), true);
+  assert.equal(hash.includes('as_uf=0.5'), true);
+  assert.equal(hash.includes('as_smax=24'), true);
+  assert.equal(hash.includes('as_cd=4'), true);
+
+  const decoded = decodePolicyParams(`#${hash}`);
+  assert.deepEqual(decoded, { scaleUpFactor: 0.5, secondaryMax: 24, cooldownMin: 4 });
+  assert.deepEqual(decodePolicyParams('#as_uf=bogus&as_pw=1,000'), { primaryWorkers: 1000 });
 });
