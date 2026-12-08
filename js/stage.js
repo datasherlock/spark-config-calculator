@@ -211,11 +211,15 @@ export function createStage(actions) {
     h('header', { class: 'tier-head' }, h('div', { class: 'tier-title' }, nodeTrigger, nodeChoice.el), nodeMeta),
     nodeBox,
   );
-  const beamToExecutor = h('div', { class: 'beam', 'aria-hidden': 'true' });
 
   // ----- executor -----
   const executorMeta = h('span', { class: 'tier-meta' });
-  const executorTitle = partTrigger('container', 'tier-trigger', h('h2', { text: 'One executor' }));
+  const executorTitle = partTrigger(
+    'container',
+    'tier-trigger',
+    h('span', { class: 'executor-swatch', 'aria-hidden': 'true' }),
+    h('h2', { text: 'One executor' }),
+  );
   const heapValue = h('span', { class: 'box-value' });
   const unifiedValue = h('span', { class: 'box-value' });
   const executionValue = h('span', { class: 'cell-value' });
@@ -284,7 +288,7 @@ export function createStage(actions) {
     h('h2', { text: 'No layout fits these inputs' }),
     h('p', { text: 'The problem and a way out are listed under Checks.' }),
   );
-  const tiers = h('div', { class: 'tiers' }, fitTier, nodeTier, beamToExecutor, executorTier);
+  const tiers = h('div', { class: 'tiers' }, fitTier, nodeTier, executorTier);
   const el = h('section', { class: 'panel stage', 'aria-label': 'Picture of the layout' }, tiers, blocked);
 
   // ----- interaction -----
@@ -464,20 +468,38 @@ export function createStage(actions) {
       nodeMeta.classList.toggle('is-over', sharing);
       nodeBox.classList.toggle('is-sharing', sharing);
       const driverMb = load.hasDriver && driver ? driver.containerMb : 0;
-      const idleMb = Math.max(0, r.usableMemMb - load.capacity * plan.containerMb - driverMb);
+      const coreCap = load.hasDriver ? layout.onDriverNode : layout.perNode;
+      const memCap = load.hasDriver ? layout.onDriverNodeLimit : layout.perNodeLimit;
+      const mayPack = !r.countsCores ? Math.max(0, memCap - load.capacity) : 0;
+      const idleMb = Math.max(0, r.usableMemMb - (load.capacity + mayPack) * plan.containerMb - driverMb);
       const idleCores = Math.max(
         0,
         r.usableCores - load.capacity * plan.cores - (load.hasDriver && driver ? driver.cores : 0),
       );
-      /** @typedef {{ key: string, kind: 'executor' | 'free' | 'driver' | 'idle' | 'system', mb: number, count: number }} Block */
+      /** @typedef {{ key: string, kind: 'executor' | 'over' | 'may-pack' | 'free' | 'driver' | 'idle' | 'system', mb: number, count: number }} Block */
       /** @type {Block[]} */
       const blocks = [];
       if (load.capacity <= MAX_BLOCKS) {
         for (let i = 0; i < load.capacity; i++) {
-          blocks.push({ key: `slot-${i}`, kind: i < load.used ? 'executor' : 'free', mb: plan.containerMb, count: 1 });
+          const kind = i < load.used ? (i < coreCap ? 'executor' : 'over') : 'free';
+          blocks.push({ key: `slot-${i}`, kind, mb: plan.containerMb, count: 1 });
         }
       } else {
-        blocks.push({ key: 'slot-all', kind: 'executor', mb: load.capacity * plan.containerMb, count: load.used });
+        const within = Math.min(load.used, coreCap);
+        const excess = Math.max(0, load.used - coreCap);
+        if (within > 0) blocks.push({ key: 'slot-all', kind: 'executor', mb: within * plan.containerMb, count: within });
+        if (excess > 0) blocks.push({ key: 'slot-over', kind: 'over', mb: excess * plan.containerMb, count: excess });
+        const freeCount = Math.max(0, load.capacity - load.used);
+        if (freeCount > 0) blocks.push({ key: 'slot-free', kind: 'free', mb: freeCount * plan.containerMb, count: freeCount });
+      }
+      if (mayPack > 0) {
+        if (mayPack <= 6) {
+          for (let i = 0; i < mayPack; i++) {
+            blocks.push({ key: `may-pack-${i}`, kind: 'may-pack', mb: plan.containerMb, count: 1 });
+          }
+        } else {
+          blocks.push({ key: 'may-pack-all', kind: 'may-pack', mb: mayPack * plan.containerMb, count: mayPack });
+        }
       }
       blocks.push(
         { key: 'driver', kind: 'driver', mb: driverMb, count: 1 },
@@ -485,7 +507,15 @@ export function createStage(actions) {
         { key: 'system', kind: 'system', mb: Math.max(0, r.ramMb - r.usableMemMb), count: 1 },
       );
       /** @type {Record<Block['kind'], PartId>} */
-      const partFor = { executor: 'container', free: 'cluster', driver: 'driver', idle: 'idle', system: 'system' };
+      const partFor = {
+        executor: 'container',
+        over: 'node',
+        'may-pack': 'node',
+        free: 'cluster',
+        driver: 'driver',
+        idle: 'idle',
+        system: 'system',
+      };
       reconcile(
         nodeBox,
         blocks,
@@ -493,7 +523,7 @@ export function createStage(actions) {
         () => partLeaf('node', 'block'),
         (blockEl, block) => {
           blockEl.dataset.part = partFor[block.kind];
-          for (const kind of /** @type {const} */ (['executor', 'free', 'driver', 'idle', 'system'])) {
+          for (const kind of /** @type {const} */ (['executor', 'over', 'may-pack', 'free', 'driver', 'idle', 'system'])) {
             blockEl.classList.toggle(`block-${kind}`, kind === block.kind);
           }
           const empty = block.mb <= 0;
@@ -511,12 +541,31 @@ export function createStage(actions) {
                 ? `${int(block.count)} executors, ${size(block.mb)} total`
                 : `Executor container: ${plural(plan.cores, 'core')}, ${size(block.mb)}`,
             );
+          } else if (block.kind === 'over') {
+            blockEl.setAttribute(
+              'aria-label',
+              block.count > 1
+                ? `${int(block.count)} extra executors packed over node cores, ${size(block.mb)} total`
+                : `Extra executor packed over node cores: ${plural(plan.cores, 'core')}, ${size(block.mb)}`,
+            );
+          } else if (block.kind === 'may-pack') {
+            blockEl.setAttribute(
+              'aria-label',
+              block.count > 1
+                ? `YARN memory-only: up to ${int(block.count)} more executors (${size(block.mb)}) may pack here, oversubscribing ${plural(r.usableCores, 'core')}`
+                : `YARN memory-only slot: another ${size(block.mb)}, ${plural(plan.cores, 'core')} executor may pack here, oversubscribing ${plural(r.usableCores, 'core')}`,
+            );
           } else if (block.kind === 'free') {
             blockEl.setAttribute('aria-label', `Free executor slot: ${size(block.mb)}`);
           } else if (block.kind === 'driver') {
             blockEl.setAttribute('aria-label', `${driverName || 'Driver'}: ${size(block.mb)}`);
           } else if (block.kind === 'idle') {
-            blockEl.setAttribute('aria-label', `Unused node memory: ${size(block.mb)}`);
+            blockEl.setAttribute(
+              'aria-label',
+              block.count > 0
+                ? `Unused node capacity: ${size(block.mb)} and ${plural(block.count, 'core')}`
+                : `Unused node memory: ${size(block.mb)}`,
+            );
           } else {
             blockEl.setAttribute('aria-label', `${onYarn ? 'Not for YARN' : 'Not for pods'}: ${size(block.mb)}, ${pctText}`);
           }
@@ -540,6 +589,36 @@ export function createStage(actions) {
                     h('span', { class: 'block-value', text: size(block.mb) }),
                     plan.cores <= MAX_CHIPS ? h('span', { class: 'block-cores', text: plural(plan.cores, 'core') }) : null,
                   ].filter((item) => item !== null);
+          } else if (block.kind === 'over') {
+            content =
+              block.count > 1
+                ? [
+                    h('span', { class: 'block-name', text: `+${int(block.count)} over cores` }),
+                    h('span', { class: 'block-value', text: size(block.mb) }),
+                  ]
+                : [
+                    h(
+                      'span',
+                      { class: 'core-chips', 'aria-hidden': 'true' },
+                      ...(plan.cores <= MAX_CHIPS
+                        ? chips(plan.cores, 'core-chip')
+                        : [h('span', { class: 'block-name', text: `${int(plan.cores)} cores` })]),
+                    ),
+                    h('span', { class: 'block-value', text: size(block.mb) }),
+                    h('span', { class: 'block-cores', text: 'over cores' }),
+                  ];
+          } else if (block.kind === 'may-pack') {
+            content =
+              block.count > 1
+                ? [
+                    h('span', { class: 'block-name', text: `+${int(block.count)} may pack here` }),
+                    h('span', { class: 'block-value', text: size(block.mb) }),
+                    h('span', { class: 'block-cores', text: 'over cores' }),
+                  ]
+                : [
+                    h('span', { class: 'block-value', text: size(block.mb) }),
+                    h('span', { class: 'block-cores', text: 'may pack here' }),
+                  ];
           } else if (block.kind === 'free') {
             content = [h('span', { class: 'block-name', text: 'free' })];
           } else if (block.kind === 'driver') {
@@ -549,10 +628,10 @@ export function createStage(actions) {
             ];
           } else if (block.kind === 'idle') {
             content = [
-              h('span', { class: 'core-chips', 'aria-hidden': 'true' }, ...chips(Math.min(block.count, MAX_CHIPS), 'core-chip is-idle')),
               h('span', { class: 'block-name', text: 'unused' }),
               h('span', { class: 'block-value', text: size(block.mb) }),
-            ];
+              block.count > 0 ? h('span', { class: 'block-cores', text: plural(block.count, 'core') }) : null,
+            ].filter((item) => item !== null);
           } else {
             content = [
               h('span', { class: 'block-name', text: onYarn ? 'Not for YARN' : 'Not for pods' }),
@@ -563,10 +642,6 @@ export function createStage(actions) {
           blockEl.replaceChildren(...content);
         },
       );
-      // The wedge to the executor box starts under the first executor block.
-      const firstShare =
-        load.capacity > 0 ? ((load.capacity <= MAX_BLOCKS ? 1 : load.capacity) * plan.containerMb) / r.ramMb : 0;
-      beamToExecutor.style.setProperty('--to', `${(Math.min(1, firstShare) * 100).toFixed(2)}%`);
 
       // Executor
       const containerLabel = `${size(plan.containerMb)} ${onYarn ? 'container' : 'pod'} · ${plural(plan.cores, 'core')}`;

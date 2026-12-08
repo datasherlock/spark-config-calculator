@@ -1208,6 +1208,30 @@ pre {
   top: 3px;
   right: 3px;
 }
+/* Overpack blocks already carry amber styling and the parent node title carries the warning badge. */
+.block-over[data-flag]::after,
+.block-may-pack[data-flag]::after {
+  display: none;
+}
+.block-over.is-selected:not(:hover) {
+  outline-color: transparent;
+  box-shadow: inset 0 0 0 1.5px #d97706;
+}
+.block-may-pack.is-selected:not(:hover) {
+  outline-color: transparent;
+  box-shadow: none;
+}
+:root[data-theme='dark'] .block-over.is-selected:not(:hover) {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, #fbbf24 55%, transparent);
+}
+/* Keep the tasks badge tucked inside the tasks card so it never collides with the Execution/Storage seam icon. */
+.tasks[data-flag]::after {
+  top: 4px;
+  right: 5px;
+}
+.tasks[data-flag] .task-chips {
+  padding-right: 22px;
+}
 /* A whole tier carries its marker next to its title. */
 .part.is-empty[data-flag]::after,
 .tier[data-flag]::after {
@@ -1410,42 +1434,29 @@ pre {
   min-width: 0;
 }
 
-/* The wedge that says "this box is a close-up of that one". Dual-layer clip-path gives crisp side guides. */
-.beam {
-  --from: 0%;
-  --to: 20%;
-  position: relative;
+/* Clean spacing between the worker node card and the close-up executor card. */
+.tier-node {
+  margin-bottom: 10px;
+}
+.executor-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: #e0ecff;
+  box-shadow: inset 0 0 0 1.5px #2563eb;
   flex: none;
-  height: 16px;
-  margin: 0 12px;
-  transition:
-    --from var(--resize),
-    --to var(--resize);
 }
-.beam::before,
-.beam::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-}
-.beam::before {
-  background: color-mix(in srgb, var(--primary) 34%, transparent);
-  clip-path: polygon(var(--from) 0, var(--to) 0, 100% 100%, 0 100%);
-}
-.beam::after {
-  background: linear-gradient(
-    to bottom,
-    color-mix(in srgb, var(--primary) 18%, var(--surface)),
-    color-mix(in srgb, var(--primary) 4%, var(--surface))
-  );
-  clip-path: polygon(calc(var(--from) + 0.18%) 0, calc(var(--to) - 0.18%) 0, calc(100% - 1.5px) 100%, 1.5px 100%);
+:root[data-theme='dark'] .executor-swatch {
+  background: #162544;
+  box-shadow: inset 0 0 0 1.5px #60a5fa;
 }
 
 /* Node: memory left to right, cores as chips. */
 .node-box {
   display: flex;
   gap: 4px;
-  height: 70px;
+  height: 74px;
 }
 .block {
   display: flex;
@@ -1455,7 +1466,7 @@ pre {
   justify-content: center;
   gap: 2px;
   min-width: 0;
-  padding: 4px 4px;
+  padding: 5px 4px;
   border-radius: 10px;
   overflow: hidden;
   container-type: inline-size;
@@ -1475,6 +1486,20 @@ pre {
   background: #e0ecff;
   color: #102a63;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 24%, transparent);
+}
+.block-over {
+  --tone: #b45309;
+  --tone-muted: #7c2d12;
+  background: #fef3c7;
+  color: #713f12;
+  box-shadow: inset 0 0 0 1.5px #d97706;
+}
+.block-may-pack {
+  --tone: #b45309;
+  --tone-muted: #7c2d12;
+  background: color-mix(in srgb, #fef3c7 58%, var(--surface));
+  color: #713f12;
+  border: 1.5px dashed #d97706;
 }
 .block-driver {
   --tone: #be185d;
@@ -1502,6 +1527,20 @@ pre {
   background: #162544;
   color: #dbeafe;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 38%, transparent);
+}
+:root[data-theme='dark'] .block-over {
+  --tone: #fbbf24;
+  --tone-muted: #fcd34d;
+  background: #3b260b;
+  color: #fef3c7;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, #fbbf24 55%, transparent);
+}
+:root[data-theme='dark'] .block-may-pack {
+  --tone: #fbbf24;
+  --tone-muted: #fcd34d;
+  background: color-mix(in srgb, #3b260b 55%, var(--surface));
+  color: #fef3c7;
+  border: 1.5px dashed color-mix(in srgb, #fbbf24 62%, transparent);
 }
 :root[data-theme='dark'] .block-driver {
   --tone: #f472b6;
@@ -3492,7 +3531,7 @@ a.source-origin {
   color: var(--warn);
   font-weight: 500;
 }
-.node-box.is-sharing .core-chip:not(.is-idle) {
+.node-box.is-sharing .block-over .core-chip:not(.is-idle) {
   background: var(--warn);
 }
 .glossary-advice {
@@ -4177,10 +4216,10 @@ a.source-origin {
     margin-bottom: 6px;
   }
   .node-box {
-    height: 58px;
+    height: 62px;
   }
-  .beam {
-    height: 10px;
+  .tier-node {
+    margin-bottom: 6px;
   }
   .tier-executor {
     min-height: 164px;
